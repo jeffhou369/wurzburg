@@ -1,6 +1,7 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal, computed } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Dialog } from '@angular/cdk/dialog';
 import {
@@ -139,7 +140,12 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
             <svg lucideRefreshCw [size]="16"></svg>
             <span>{{ text.toolbar.apply }}</span>
           </button>
-          <button type="button" class="btn btn-primary" (click)="exportExcel()">
+          <button
+            type="button"
+            class="btn btn-primary"
+            [disabled]="!pagination()"
+            (click)="exportExcel()"
+          >
             <svg lucideDownload [size]="16"></svg>
             <span>{{ text.toolbar.exportExcel(pagination()?.total_items ?? 0) }}</span>
           </button>
@@ -147,6 +153,17 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       </div>
 
       <div class="filter-row">
+        <select
+          class="form-select filter-select"
+          [attr.aria-label]="text.filters.allSwitches"
+          [(ngModel)]="filters.switch_id"
+          (change)="applyFilters(1)"
+        >
+          <option value="">{{ text.filters.allSwitches }}</option>
+          @for (sw of stats()?.switch_options; track sw.id) {
+            <option [value]="sw.id">{{ sw.name }}</option>
+          }
+        </select>
         <select
           class="form-select filter-select"
           [(ngModel)]="filters.subnet_id"
@@ -205,18 +222,14 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         <div class="batch-info">
           <svg lucideCheckSquare [size]="16"></svg>
           @if (selectAllFiltered()) {
-            <span>{{ text.batchBar.allFiltered(pagination()?.total_items ?? 0) }}</span>
+            <span>{{ text.batchBar.allFiltered(selectedCount()) }}</span>
             <button type="button" class="btn btn-ghost btn-sm" (click)="clearSelection()">
               {{ text.batchBar.clear }}
             </button>
           } @else {
             <span>{{ text.batchBar.pageSelected(selectedIds().size) }}</span>
             @if ((pagination()?.total_items ?? 0) > items().length) {
-              <button
-                type="button"
-                class="btn btn-ghost btn-sm"
-                (click)="selectAllFiltered.set(true)"
-              >
+              <button type="button" class="btn btn-ghost btn-sm" (click)="selectFilteredResults()">
                 {{ text.batchBar.selectAllFiltered(pagination()?.total_items ?? 0) }}
               </button>
             }
@@ -253,6 +266,19 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       </div>
     }
 
+    @if (batchFailures().length) {
+      <section class="card" aria-live="polite">
+        <h2>{{ text.toast.skippedItems }}</h2>
+        <ul>
+          @for (row of batchFailures(); track $index) {
+            <li>
+              <span class="font-mono">{{ row.ip_address || row.ip_record_id }}</span> ·
+              {{ row.reason }}
+            </li>
+          }
+        </ul>
+      </section>
+    }
     <!-- IP 主列表 (Ticket 15) -->
     @if (items().length === 0 && !loading()) {
       <app-empty-state [title]="text.empty.title" [description]="text.empty.description" />
@@ -271,21 +297,45 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
                   />
                 </th>
                 <th>{{ text.columns.status }}</th>
-                <th class="sortable" (click)="toggleSort('ip_address')">
-                  {{ text.columns.ipAddress }}
+                <th>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    (click)="toggleSort('ip_address')"
+                  >
+                    {{ text.columns.ipAddress }}
+                  </button>
                 </th>
                 <th>{{ text.columns.macAddress }}</th>
                 <th>{{ text.columns.vendor }}</th>
                 <th>{{ text.columns.deviceType }}</th>
                 <th>{{ text.columns.subnetSwitch }}</th>
-                <th class="sortable" (click)="toggleSort('owner_username')">
-                  {{ text.columns.owner }}
+                <th>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    (click)="toggleSort('owner_username')"
+                  >
+                    {{ text.columns.owner }}
+                  </button>
                 </th>
-                <th class="sortable" (click)="toggleSort('expires_at')">
-                  {{ text.columns.expiresAt }}
+                <th>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    (click)="toggleSort('expires_at')"
+                  >
+                    {{ text.columns.expiresAt }}
+                  </button>
                 </th>
-                <th class="sortable" (click)="toggleSort('last_seen_at')">
-                  {{ text.columns.lastSeen }}
+                <th>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    (click)="toggleSort('last_seen_at')"
+                  >
+                    {{ text.columns.lastSeen }}
+                  </button>
                 </th>
                 <th>{{ text.columns.actions }}</th>
               </tr>
@@ -325,7 +375,15 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
                       }
                     </div>
                   </td>
-                  <td class="font-mono ip-cell">{{ item.ip_address }}</td>
+                  <td class="font-mono ip-cell">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm font-mono"
+                      (click)="$event.stopPropagation(); openDetail(item.id)"
+                    >
+                      {{ item.ip_address }}
+                    </button>
+                  </td>
                   <td class="font-mono">{{ item.mac_address }}</td>
                   <td>{{ item.vendor_name }}</td>
                   <td>{{ item.device_type || '—' }}</td>
@@ -393,7 +451,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
     <app-ip-record-sheet
       [open]="selectedDetail() !== null"
       [ipAddress]="selectedDetail()?.ip_address ?? null"
-      (closed)="selectedDetail.set(null)"
+      (closed)="closeDetail()"
     >
       <div slot="registration" class="reg-slot">
         @if (selectedDetail(); as d) {
@@ -802,6 +860,10 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         padding: 0;
         overflow: hidden;
       }
+      .data-table th,
+      .data-table th button {
+        white-space: nowrap;
+      }
       .table-wrap {
         overflow-x: auto;
       }
@@ -956,6 +1018,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
   ],
 })
 export class WorkbenchPage implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -995,10 +1058,15 @@ export class WorkbenchPage implements OnInit {
   protected batchReassignTarget = '';
 
   protected readonly selectedCount = computed(() =>
-    this.selectAllFiltered() ? (this.pagination()?.total_items ?? 0) : this.selectedIds().size,
+    this.selectAllFiltered() ? this.selectedFilterCount() : this.selectedIds().size,
   );
 
-  protected currentTimezone = 'Asia/Taipei';
+  private requestedFilters = defaultWorkbenchFilters();
+  private displayedFilters = defaultWorkbenchFilters();
+  private selectedFilters = defaultWorkbenchFilters();
+  private selectedFilterCount = signal(0);
+  private recordRequest = 0;
+  protected readonly batchFailures = signal<BatchActionResult['results']>([]);
 
   ngOnInit(): void {
     this.route.queryParams.subscribe((params) => {
@@ -1006,6 +1074,8 @@ export class WorkbenchPage implements OnInit {
         this.openSetupWizard(params['returnUrl']);
       }
       readFiltersFromQuery(params, this.filters);
+      this.requestedFilters = { ...this.filters };
+      this.clearSelection();
       this.loadRecords();
     });
 
@@ -1018,7 +1088,7 @@ export class WorkbenchPage implements OnInit {
     this.http.get<{ campus_name: string; timezone: string }>('/api/v1/settings/campus').subscribe({
       next: (res) => {
         if (res.timezone) {
-          this.currentTimezone = res.timezone;
+          this.campusTime.zone.set(res.timezone);
         }
       },
       error: () => {},
@@ -1083,39 +1153,62 @@ export class WorkbenchPage implements OnInit {
       this.filters.sort_by = field;
       this.filters.sort_dir = 'asc';
     }
+    this.requestedFilters = {
+      ...this.requestedFilters,
+      sort_by: field,
+      sort_dir: this.filters.sort_dir,
+    };
     this.loadRecords();
   }
 
-  private buildHttpParams(): HttpParams {
-    return filtersToHttpParams(this.filters, 50);
-  }
-
   loadRecords(): void {
+    const request = ++this.recordRequest;
+    const filters = { ...this.requestedFilters };
     this.loading.set(true);
     this.http
       .get<{ items: IPRecordSummary[]; pagination: PaginationMeta }>('/api/v1/ip-records', {
-        params: this.buildHttpParams(),
+        params: filtersToHttpParams(filters, 50),
       })
       .subscribe({
         next: (res) => {
+          if (request !== this.recordRequest) return;
+          this.displayedFilters = filters;
           this.items.set(res.items ?? []);
           this.pagination.set(res.pagination);
           this.loading.set(false);
         },
         error: () => {
+          if (request !== this.recordRequest) return;
           this.loading.set(false);
         },
       });
   }
 
   exportExcel(): void {
-    const queryStr = this.buildHttpParams().toString();
+    if (!this.pagination()) return;
+    const queryStr = filtersToHttpParams(this.displayedFilters, 50).toString();
     window.open(`/api/v1/ip-records/export?${queryStr}`, '_blank');
   }
 
+  private detailRequest = 0;
+  private detailId: number | null = null;
+
+  closeDetail(): void {
+    ++this.detailRequest;
+    this.detailId = null;
+    this.selectedDetail.set(null);
+  }
+
+  private refreshDetail(id: number): void {
+    if (this.detailId === id) this.openDetail(id);
+  }
+
   openDetail(id: number): void {
+    const request = ++this.detailRequest;
+    this.detailId = id;
     this.http.get<IPRecordDetail>(`/api/v1/ip-records/${id}`).subscribe({
       next: (res) => {
+        if (request !== this.detailRequest) return;
         this.selectedDetail.set(res);
         this.regForm = {
           // 不憑空組出信箱：沿用既有登記信箱，其次是目前帳號的信箱，否則留白讓使用者填寫
@@ -1149,7 +1242,7 @@ export class WorkbenchPage implements OnInit {
           next: (res) => {
             if (res.succeeded_count > 0) {
               this.toast.show(this.text.toast.registerSucceeded, 'success');
-              this.openDetail(d.id);
+              this.refreshDetail(d.id);
               this.loadRecords();
               this.loadStats();
             } else {
@@ -1173,7 +1266,7 @@ export class WorkbenchPage implements OnInit {
         )
         .subscribe({
           next: (res) => {
-            this.selectedDetail.set(res);
+            if (this.detailId === d.id) this.selectedDetail.set(res);
             this.loadRecords();
             this.toast.show(this.text.toast.saveSucceeded, 'success');
           },
@@ -1197,7 +1290,7 @@ export class WorkbenchPage implements OnInit {
               action === 'confirm' ? this.text.toast.confirmed : this.text.toast.released,
               'success',
             );
-            this.openDetail(id);
+            this.refreshDetail(id);
             this.loadRecords();
             this.loadStats();
           } else {
@@ -1220,7 +1313,7 @@ export class WorkbenchPage implements OnInit {
           if (res.succeeded_count > 0) {
             this.reassignTargetUser = '';
             this.toast.show(this.text.toast.reassigned, 'success');
-            this.openDetail(id);
+            this.refreshDetail(id);
             this.loadRecords();
           } else {
             this.toast.show(this.text.toast.reassignFailed, 'danger', res.results[0]?.reason);
@@ -1257,6 +1350,12 @@ export class WorkbenchPage implements OnInit {
     });
   }
 
+  selectFilteredResults(): void {
+    this.selectedFilters = { ...this.displayedFilters };
+    this.selectedFilterCount.set(this.pagination()?.total_items ?? 0);
+    this.selectAllFiltered.set(true);
+  }
+
   clearSelection(): void {
     this.selectAllFiltered.set(false);
     this.selectedIds.set(new Set());
@@ -1266,7 +1365,7 @@ export class WorkbenchPage implements OnInit {
     if (this.selectAllFiltered()) {
       return {
         select_all_filtered: true,
-        filter: filtersToBatchFilter(this.filters),
+        filter: filtersToBatchFilter(this.selectedFilters),
       };
     }
     return { ip_record_ids: Array.from(this.selectedIds()) };
@@ -1285,18 +1384,20 @@ export class WorkbenchPage implements OnInit {
       ariaLabelledBy: 'confirm-dialog-title',
       ariaDescribedBy: 'confirm-dialog-message',
     });
+    const selector = this.getBatchSelector();
     ref.closed.subscribe((ok) => {
-      if (ok) this.executeBatch(action);
+      if (ok) this.executeBatch(action, selector);
     });
   }
 
-  executeBatch(action: 'confirm' | 'release'): void {
+  executeBatch(action: 'confirm' | 'release', selector = this.getBatchSelector()): void {
     this.http
-      .post<BatchActionResult>(`/api/v1/ip-records/actions/${action}`, this.getBatchSelector(), {
+      .post<BatchActionResult>(`/api/v1/ip-records/actions/${action}`, selector, {
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       })
       .subscribe({
         next: (res) => {
+          this.batchFailures.set((res.results ?? []).filter((row) => !row.success));
           this.clearSelection();
           this.loadRecords();
           this.loadStats();
@@ -1319,6 +1420,7 @@ export class WorkbenchPage implements OnInit {
       )
       .subscribe({
         next: (res) => {
+          this.batchFailures.set((res.results ?? []).filter((row) => !row.success));
           this.batchRegisterOpen.set(false);
           this.clearSelection();
           this.loadRecords();
@@ -1343,6 +1445,7 @@ export class WorkbenchPage implements OnInit {
       )
       .subscribe({
         next: (res) => {
+          this.batchFailures.set((res.results ?? []).filter((row) => !row.success));
           this.batchReassignOpen.set(false);
           this.clearSelection();
           this.loadRecords();
@@ -1365,21 +1468,9 @@ export class WorkbenchPage implements OnInit {
   }
 
   formatTime(iso: string): string {
-    try {
-      return new Date(iso).toLocaleString('zh-TW', {
-        timeZone: this.currentTimezone,
-        hour12: false,
-      });
-    } catch {
-      return new Date(iso).toLocaleString('zh-TW', { hour12: false });
-    }
+    return this.campusTime.format(iso);
   }
-
   formatDate(iso: string): string {
-    try {
-      return new Date(iso).toLocaleDateString('zh-TW', { timeZone: this.currentTimezone });
-    } catch {
-      return new Date(iso).toLocaleDateString('zh-TW');
-    }
+    return this.campusTime.format(iso, true);
   }
 }

@@ -58,7 +58,7 @@ const htmlLayoutSource = `<!DOCTYPE html>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;background-color:#f6f8f6;margin:0;padding:24px 12px;">
   <tr>
     <td align="center">
-      <table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid #e2e8f0;">
+      <table role="presentation" width="900" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:900px;background-color:#ffffff;border:1px solid #e2e8f0;">
         <!-- Header -->
         <tr>
           <td style="padding:24px 24px 16px 24px;border-bottom:1px solid #e2e8f0;">

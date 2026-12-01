@@ -27,6 +27,10 @@ Blocked by: 10
 - `internal/collector/collector_test.go`：已通過 NX-OS 預設與 VRF PROD `.walk` 範例測試以及既有 IOS-XE 測試。
 - 備註：實際 VRF context mapping 於 NX-OS 小版本間可能之差異已於 `test/testdata/snmp/README.md` 列為實機驗證最優先確認項目。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `TestParseWalkFiles_NXOS`、NX-OS 預設及非全域 VRF 的 .walk 檔。測試輸出對應三項採集介面；真實設備版本、context 對應與 ARP 讀取差異仍歸第 36 張。
+
 ## 參考
 
 - 開發規格第 4 節、第 12 節

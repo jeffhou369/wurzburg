@@ -41,6 +41,10 @@ Blocked by: 19
 - 於 `internal/notifications/service.go` 及 `scheduler.go` 實作 `RunWeeklySummary` 與可調式每週 Cron 解析（`weekly_summary_cron`），以 ISO 週別鎖定每週最多寄送一次，且不更改 `notification_states`。
 - 已透過 MariaDB 整合測試 `TestMailerAndNotificationsE2E/Ticket29_WeeklySummary` 驗證週報寄送、同週防重與變更排程時間後生效。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對每週排程設定與 `RunWeeklySummary`。每週寄送使用 `notification_logs` 的已送達紀錄判定同週是否重寄，僅選仍在線、未登記且曾通知的位址。第 43 張 F 檢查共用寄信設定與傳輸。
+
 ## 邊界
 
 - 測試需要的 IP 紀錄與通知狀態用資料擺設工具準備，並用測試控制的時鐘觸發；不依賴第 28 張。

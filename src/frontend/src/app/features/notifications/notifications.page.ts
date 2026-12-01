@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
@@ -68,6 +69,11 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
         <div class="card">
           <p class="muted-text">{{ text.logs.loading }}</p>
         </div>
+      } @else if (logsError()) {
+        <p role="alert">
+          {{ text.loadFailed }}
+          <button class="btn btn-secondary" (click)="loadLogs(1)">{{ text.retry }}</button>
+        </p>
       } @else if (logs().length === 0) {
         <app-empty-state
           [title]="text.logs.empty.title"
@@ -75,23 +81,37 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
         />
       } @else {
         <div class="card table-card">
-          <div class="table-wrap">
-            <table class="data-table">
+          <div
+            class="table-wrap"
+            tabindex="0"
+            role="region"
+            [attr.aria-label]="text.logs.tableRegion"
+          >
+            <table class="data-table logs-table" [attr.aria-label]="text.tabs.logs">
+              <colgroup>
+                <col class="status-col" />
+                <col class="type-col" />
+                <col class="recipient-col" />
+                <col class="subject-col" />
+                <col class="attempts-col" />
+                <col class="error-col" />
+                <col class="time-col" />
+              </colgroup>
               <thead>
                 <tr>
-                  <th>{{ text.logs.columns.status }}</th>
-                  <th>{{ text.logs.columns.type }}</th>
-                  <th>{{ text.logs.columns.recipient }}</th>
-                  <th>{{ text.logs.columns.subject }}</th>
-                  <th>{{ text.logs.columns.attempts }}</th>
-                  <th>{{ text.logs.columns.lastError }}</th>
-                  <th>{{ text.logs.columns.time }}</th>
+                  <th scope="col">{{ text.logs.columns.status }}</th>
+                  <th scope="col">{{ text.logs.columns.type }}</th>
+                  <th scope="col">{{ text.logs.columns.recipient }}</th>
+                  <th scope="col">{{ text.logs.columns.subject }}</th>
+                  <th scope="col" class="attempts-cell">{{ text.logs.columns.attempts }}</th>
+                  <th scope="col">{{ text.logs.columns.lastError }}</th>
+                  <th scope="col">{{ text.logs.columns.time }}</th>
                 </tr>
               </thead>
               <tbody>
                 @for (item of logs(); track item.id) {
                   <tr>
-                    <td>
+                    <td class="status-cell">
                       @if (item.status === 'sent') {
                         <app-status-pill [label]="text.logs.status.sent" variant="online" />
                       } @else if (item.status === 'failed') {
@@ -100,18 +120,20 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
                         <app-status-pill [label]="text.logs.status.pending" variant="offline" />
                       }
                     </td>
-                    <td>{{ formatNotifType(item.notif_type) }}</td>
-                    <td>{{ item.recipient }}</td>
-                    <td class="subject-cell">{{ item.subject }}</td>
-                    <td class="font-mono">{{ item.attempt_count }}</td>
-                    <td>
+                    <td class="type-cell">{{ formatNotifType(item.notif_type) }}</td>
+                    <td class="recipient-cell wrap-cell">{{ item.recipient }}</td>
+                    <td class="subject-cell wrap-cell">{{ item.subject }}</td>
+                    <td class="font-mono attempts-cell">{{ item.attempt_count }}</td>
+                    <td class="error-cell wrap-cell">
                       @if (item.last_error) {
                         <span class="error-text">{{ item.last_error }}</span>
                       } @else {
                         <span class="muted-text">—</span>
                       }
                     </td>
-                    <td class="font-mono">{{ formatTime(item.sent_at ?? item.created_at) }}</td>
+                    <td class="font-mono time-cell">
+                      {{ formatTime(item.sent_at ?? item.created_at) }}
+                    </td>
                   </tr>
                 }
               </tbody>
@@ -148,6 +170,11 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
         <div class="card">
           <p class="muted-text">{{ text.states.loading }}</p>
         </div>
+      } @else if (statesError()) {
+        <p role="alert">
+          {{ text.loadFailed }}
+          <button class="btn btn-secondary" (click)="loadStates(1)">{{ text.retry }}</button>
+        </p>
       } @else if (states().length === 0) {
         <app-empty-state
           [title]="text.states.empty.title"
@@ -155,38 +182,56 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
         />
       } @else {
         <div class="card table-card">
-          <div class="table-wrap">
-            <table class="data-table">
+          <div
+            class="table-wrap"
+            tabindex="0"
+            role="region"
+            [attr.aria-label]="text.states.tableRegion"
+          >
+            <table class="data-table states-table" [attr.aria-label]="text.tabs.states">
               <thead>
                 <tr>
-                  <th>{{ text.states.columns.dedupKey }}</th>
-                  <th>{{ text.states.columns.type }}</th>
-                  <th>{{ text.states.columns.notifiedAt }}</th>
-                  <th>{{ text.states.columns.updatedAt }}</th>
-                  <th>{{ text.states.columns.actions }}</th>
+                  <th scope="col">{{ text.states.columns.dedupKey }}</th>
+                  <th scope="col">{{ text.states.columns.type }}</th>
+                  <th scope="col">{{ text.states.columns.notifiedAt }}</th>
+                  <th scope="col">{{ text.states.columns.updatedAt }}</th>
+                  <th scope="col">{{ text.states.columns.actions }}</th>
                 </tr>
               </thead>
               <tbody>
                 @for (st of states(); track st.id) {
                   <tr>
-                    <td class="font-mono">{{ st.dedup_key }}</td>
-                    <td>{{ formatNotifType(st.notif_type) }}</td>
-                    <td class="font-mono">{{ formatTime(st.notified_at) }}</td>
-                    <td class="font-mono">{{ formatTime(st.updated_at) }}</td>
-                    <td>
+                    <td class="font-mono wrap-cell">{{ st.dedup_key }}</td>
+                    <td class="type-cell">{{ formatNotifType(st.notif_type) }}</td>
+                    <td class="font-mono time-cell">
+                      {{ st.is_notified ? formatTime(st.notified_at) : text.deliveryPending }}
+                    </td>
+                    <td class="font-mono time-cell">{{ formatTime(st.updated_at) }}</td>
+                    <td class="actions-cell">
                       <button
                         type="button"
                         class="btn btn-secondary btn-sm"
                         [disabled]="resettingKey() === st.dedup_key"
-                        (click)="resetState(st.dedup_key)"
+                        (click)="resetState(st.dedup_key, st.is_notified ? 'reset' : 'retry')"
                       >
                         <svg lucideRotateCcw [size]="14"></svg>
                         {{
                           resettingKey() === st.dedup_key
                             ? text.states.resetting
-                            : text.states.reset
+                            : st.is_notified
+                              ? text.states.reset
+                              : text.states.retryDelivery
                         }}
                       </button>
+                      @if (!st.is_notified) {
+                        <button
+                          class="btn btn-secondary btn-sm"
+                          [disabled]="resettingKey() === st.dedup_key"
+                          (click)="resetState(st.dedup_key, 'confirmed_sent')"
+                        >
+                          {{ text.states.confirmSent }}
+                        </button>
+                      }
                     </td>
                   </tr>
                 }
@@ -223,6 +268,11 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
   `,
   styles: [
     `
+      :host {
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+      }
       .page-header {
         margin-bottom: 20px;
       }
@@ -276,11 +326,79 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
         overflow: hidden;
       }
       .table-wrap {
+        max-width: 100%;
         overflow-x: auto;
+
+        &:focus-visible {
+          outline: 2px solid var(--color-border-focus);
+          outline-offset: -2px;
+        }
       }
-      .subject-cell {
-        max-width: 300px;
-        word-break: break-word;
+      .data-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: var(--font-size-body);
+
+        th,
+        td {
+          padding: 12px;
+          text-align: left;
+          vertical-align: top;
+          border-bottom: 1px solid var(--color-border-default);
+        }
+        th {
+          background-color: var(--color-surface-subtle);
+          color: var(--color-text-secondary);
+          font-weight: 600;
+          white-space: nowrap;
+        }
+        tbody tr:last-child td {
+          border-bottom: 0;
+        }
+      }
+      .logs-table {
+        min-width: 1240px;
+        table-layout: fixed;
+
+        .status-col {
+          width: 8%;
+        }
+        .type-col {
+          width: 9%;
+        }
+        .recipient-col {
+          width: 19%;
+        }
+        .subject-col {
+          width: 20%;
+        }
+        .attempts-col {
+          width: 7%;
+        }
+        .error-col {
+          width: 22%;
+        }
+        .time-col {
+          width: 15%;
+        }
+      }
+      .states-table {
+        min-width: 960px;
+        table-layout: auto;
+      }
+      .status-cell,
+      .type-cell,
+      .attempts-cell,
+      .time-cell,
+      .actions-cell {
+        white-space: nowrap;
+      }
+      .data-table .attempts-cell {
+        text-align: center;
+      }
+      .wrap-cell {
+        overflow-wrap: anywhere;
+        word-break: normal;
       }
       .error-text {
         color: var(--color-danger-text);
@@ -313,13 +431,18 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
   ],
 })
 export class NotificationsPage implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
   protected readonly text = NOTIFICATIONS_TEXT;
   protected readonly pager = SHELL_TEXT.pagination;
 
   protected readonly activeTab = signal<'logs' | 'states'>('logs');
+  private logsRequest = 0;
+  protected readonly logsError = signal(false);
   protected readonly loadingLogs = signal(true);
+  private statesRequest = 0;
+  protected readonly statesError = signal(false);
   protected readonly loadingStates = signal(false);
   protected readonly logs = signal<NotificationLog[]>([]);
   protected readonly states = signal<NotificationState[]>([]);
@@ -347,6 +470,8 @@ export class NotificationsPage implements OnInit {
   }
 
   loadLogs(page: number): void {
+    const request = ++this.logsRequest;
+    this.logsError.set(false);
     this.loadingLogs.set(true);
     let params = new HttpParams().set('page', page).set('page_size', 50);
     if (this.statusFilter) {
@@ -358,17 +483,22 @@ export class NotificationsPage implements OnInit {
       })
       .subscribe({
         next: (res) => {
+          if (request !== this.logsRequest) return;
           this.logs.set(res.items ?? []);
           this.logPagination.set(res.pagination);
           this.loadingLogs.set(false);
         },
         error: () => {
+          if (request !== this.logsRequest) return;
+          this.logsError.set(true);
           this.loadingLogs.set(false);
         },
       });
   }
 
   loadStates(page: number): void {
+    const request = ++this.statesRequest;
+    this.statesError.set(false);
     this.loadingStates.set(true);
     const params = new HttpParams().set('page', page).set('page_size', 50);
     this.http
@@ -378,32 +508,39 @@ export class NotificationsPage implements OnInit {
       }>('/api/v1/notifications/states', { params })
       .subscribe({
         next: (res) => {
+          if (request !== this.statesRequest) return;
+          if (page > Math.max(1, res.pagination.total_pages)) {
+            this.loadStates(Math.max(1, res.pagination.total_pages));
+            return;
+          }
           this.states.set(res.items ?? []);
           this.statePagination.set(res.pagination);
           this.loadingStates.set(false);
         },
         error: () => {
+          if (request !== this.statesRequest) return;
+          this.statesError.set(true);
           this.loadingStates.set(false);
         },
       });
   }
 
-  resetState(dedupKey: string): void {
+  resetState(dedupKey: string, action: 'reset' | 'retry' | 'confirmed_sent' = 'reset'): void {
     this.resettingKey.set(dedupKey);
     const encoded = encodeURIComponent(dedupKey);
     this.http
       .post(
         `/api/v1/notifications/states/${encoded}/reset`,
-        {},
+        { action },
         { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
       )
       .subscribe({
         next: () => {
           this.resettingKey.set(null);
           this.toast.show(
-            this.text.states.resetDone,
+            action === 'confirmed_sent' ? this.text.states.confirmSent : this.text.states.resetDone,
             'success',
-            this.text.states.resetDoneDetail(dedupKey),
+            action === 'confirmed_sent' ? dedupKey : this.text.states.resetDoneDetail(dedupKey),
           );
           this.loadStates(this.statePagination()?.page ?? 1);
         },
@@ -423,9 +560,6 @@ export class NotificationsPage implements OnInit {
   }
 
   formatTime(val?: string | null): string {
-    if (!val) return '—';
-    const d = new Date(val);
-    if (isNaN(d.getTime())) return val;
-    return d.toLocaleString('zh-TW', { hour12: false });
+    return this.campusTime.format(val);
   }
 }

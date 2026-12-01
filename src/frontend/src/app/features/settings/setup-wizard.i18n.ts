@@ -33,7 +33,7 @@ export const SETUP_WIZARD_TEXT = {
     title: '步驟 2：一般使用者驗證來源',
     description: '選擇並設定組織驗證來源（AD 或 RADIUS）。使用者登入後登記自己負責的位址。',
     adUrl: 'AD 伺服器網址 *',
-    adUseTls: '啟用 TLS 加密連線（強烈建議生產環境保持勾選）',
+    adUseTls: 'AD 連線使用 LDAPS 或 StartTLS 加密並驗證憑證。',
     adBindDn: '查詢帳號 DN',
     adBindPassword: '查詢密碼',
     adBaseDn: '搜尋 Base DN *',

@@ -145,7 +145,7 @@ func TestAPIContractCoverage(t *testing.T) {
 		expect(http.MethodPut, "/api/v1/settings/auth-source", map[string]any{
 			"active_source":    "ad",
 			"ad_url":           "ldap://127.0.0.1:1", // 沒有服務在聽的埠：連線立即被拒，測試驗證來源時得到失敗結果
-			"ad_use_tls":       false,
+			"ad_use_tls":       true,
 			"ad_bind_dn":       "cn=svc,dc=example,dc=test",
 			"ad_bind_password": "ContractBindSecret#39",
 			"ad_base_dn":       "dc=example,dc=test",

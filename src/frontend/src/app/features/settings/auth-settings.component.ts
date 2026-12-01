@@ -69,15 +69,7 @@ type AuthConfigResponse = components['schemas']['AuthSourceSettings'];
           </div>
 
           <div class="field-group full">
-            <label class="checkbox-label">
-              <input type="checkbox" name="adUseTls" [(ngModel)]="form.ad_use_tls" />
-              <span>{{ text.ad.useTls }}</span>
-            </label>
-            @if (!form.ad_use_tls) {
-              <div class="alert-box alert-danger">
-                {{ text.ad.plaintextWarning }}
-              </div>
-            }
+            <span>{{ text.ad.useTls }}</span>
           </div>
 
           <div class="field-group">
@@ -367,7 +359,7 @@ export class AuthSettingsComponent implements OnInit {
         this.hasAdPass.set(res.ad_has_bind_password);
         this.hasRadiusSecret.set(res.radius_has_secret);
         if (res.active_source !== 'none') {
-          this.form = { ...this.form, ...res };
+          this.form = { ...this.form, ...res, ad_use_tls: true };
         }
       },
       error: () => {},
@@ -378,6 +370,7 @@ export class AuthSettingsComponent implements OnInit {
     this.saving.set(true);
     const payload = {
       ...this.form,
+      ad_use_tls: true,
       ad_bind_password: this.adBindPassword,
       radius_secret: this.radiusSecret,
     };

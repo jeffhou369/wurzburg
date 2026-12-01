@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -64,7 +65,15 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
                       }
                     }
                   </td>
-                  <td class="font-mono">{{ c.ip_address }}</td>
+                  <td class="font-mono">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm font-mono"
+                      (click)="$event.stopPropagation(); openDetail(c.id)"
+                    >
+                      {{ c.ip_address }}
+                    </button>
+                  </td>
                   <td class="font-mono">{{ c.adopted_mac }}</td>
                   <td class="font-mono">{{ c.conflict_macs.join(', ') }}</td>
                   <td>{{ c.owner_username || text.unregistered }}</td>
@@ -77,6 +86,27 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       </div>
     }
 
+    @if (pagination(); as pg) {
+      @if (pg.total_pages > 1) {
+        <nav class="toolbar" [attr.aria-label]="text.pages">
+          <button
+            class="btn btn-secondary"
+            [disabled]="pg.page <= 1"
+            (click)="loadConflicts(pg.page - 1)"
+          >
+            {{ text.previous }}
+          </button>
+          <span>{{ pg.page }} / {{ pg.total_pages }}</span>
+          <button
+            class="btn btn-secondary"
+            [disabled]="pg.page >= pg.total_pages"
+            (click)="loadConflicts(pg.page + 1)"
+          >
+            {{ text.next }}
+          </button>
+        </nav>
+      }
+    }
     <app-sheet-container
       [open]="selected() !== null"
       [title]="selected() ? text.sheet.title(selected()!.ip_address) : text.sheet.fallbackTitle"
@@ -97,11 +127,15 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
 
           <div>
             <h3 class="sub-title">{{ text.sheet.sources }}</h3>
-            @for (src of d.sources; track src.mac_address + src.switch_name) {
+            @for (src of d.sources; track $index) {
               <div class="source-row">
                 <div class="font-mono">{{ src.mac_address }}</div>
                 <div class="muted-text">
                   {{ src.switch_name }} · {{ src.vrf_name }} · {{ src.if_name }}
+                  <div class="font-mono">
+                    {{ text.firstSeen }} {{ formatTime(src.first_seen_at) }} · {{ text.lastSeen }}
+                    {{ formatTime(src.last_seen_at) }}
+                  </div>
                 </div>
               </div>
             }
@@ -204,6 +238,10 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
         padding: 0;
         overflow: hidden;
       }
+      .data-table th,
+      .data-table .status-pill {
+        white-space: nowrap;
+      }
       .table-wrap {
         overflow-x: auto;
       }
@@ -282,6 +320,7 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
   ],
 })
 export class ConflictsPage implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
   protected readonly badges = inject(SidebarBadgesService);
@@ -301,14 +340,25 @@ export class ConflictsPage implements OnInit {
     this.loadConflicts();
   }
 
-  loadConflicts(): void {
-    this.http.get<{ open_count: number; items: ConflictSummary[] }>('/api/v1/conflicts').subscribe({
-      next: (res) => {
-        this.items.set(res.items ?? []);
-        this.badges.openConflictsCount.set(res.open_count);
-      },
-      error: () => {},
-    });
+  protected readonly pagination = signal<components['schemas']['PaginationMeta'] | null>(null);
+  private requestId = 0;
+  loadConflicts(page = this.pagination()?.page ?? 1): void {
+    const request = ++this.requestId;
+    this.http
+      .get<{
+        open_count: number;
+        items: ConflictSummary[];
+        pagination: components['schemas']['PaginationMeta'];
+      }>('/api/v1/conflicts', { params: { page } })
+      .subscribe({
+        next: (res) => {
+          if (request !== this.requestId) return;
+          this.pagination.set(res.pagination);
+          this.items.set(res.items ?? []);
+          this.badges.openConflictsCount.set(res.open_count);
+        },
+        error: () => {},
+      });
   }
 
   openDetail(id: number): void {
@@ -343,6 +393,6 @@ export class ConflictsPage implements OnInit {
   }
 
   formatTime(iso: string): string {
-    return new Date(iso).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+    return this.campusTime.format(iso);
   }
 }

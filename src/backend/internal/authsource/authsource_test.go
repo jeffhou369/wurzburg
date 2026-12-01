@@ -83,3 +83,19 @@ func TestLDAPFilterEscaping(t *testing.T) {
 		t.Fatalf("EscapeFilter 未妥善跳脫特殊字元: %s", escaped)
 	}
 }
+
+func TestADGroupAndTransportPolicy(t *testing.T) {
+	allowed := "CN=Operators,OU=Groups,DC=example,DC=test"
+	if !memberOfGroup([]string{"cn=operators,ou=groups,dc=EXAMPLE,dc=test"}, allowed) {
+		t.Fatal("等價 DN 應符合")
+	}
+	if memberOfGroup([]string{"cn=child," + allowed}, allowed) || memberOfGroup([]string{allowed}, "無效的 DN") {
+		t.Fatal("群組須符合完整有效的 DN")
+	}
+	if _, err := secureADURL("ldap://ldap.example.test", false); err == nil {
+		t.Fatal("不得使用未加密的 LDAP")
+	}
+	if _, err := secureADURL("ldap://ldap.example.test", true); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -1,6 +1,7 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute } from '@angular/router';
 import { Dialog } from '@angular/cdk/dialog';
+import { AdminSettingsComponent } from './admin-settings.component';
 import { AuthSettingsComponent } from './auth-settings.component';
 import { CampusSettingsComponent } from './campus-settings.component';
 import { MailSettingsComponent } from './mail-settings.component';
@@ -9,7 +10,7 @@ import { RetentionSettingsComponent } from './retention-settings.component';
 import { SetupWizardDialogComponent } from './setup-wizard.dialog';
 import { SETTINGS_PAGE_TEXT } from './settings.i18n';
 
-export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention';
+export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'admins';
 
 /**
  * 系統設定頁（包含各功能子頁與重新開啟設定精靈入口）
@@ -18,6 +19,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention';
   selector: 'app-settings-page',
   standalone: true,
   imports: [
+    AdminSettingsComponent,
     AuthSettingsComponent,
     CampusSettingsComponent,
     MailSettingsComponent,
@@ -76,10 +78,22 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention';
       >
         {{ text.tabs.retention }}
       </button>
+      <button
+        type="button"
+        role="tab"
+        class="tab-pill"
+        [class.active]="activeTab() === 'admins'"
+        (click)="activeTab.set('admins')"
+      >
+        {{ text.tabs.admins }}
+      </button>
     </div>
 
     <div class="card">
       @switch (activeTab()) {
+        @case ('admins') {
+          <app-admin-settings />
+        }
         @case ('campus') {
           <app-campus-settings (openWizard)="openSetupWizard()" />
         }
@@ -154,7 +168,7 @@ export class SettingsPage implements OnInit {
   ngOnInit(): void {
     this.route.queryParams.subscribe((params) => {
       const tab = params['tab'] as SettingsTab | undefined;
-      if (tab && ['campus', 'auth', 'mail', 'oui', 'retention'].includes(tab)) {
+      if (tab && ['campus', 'auth', 'mail', 'oui', 'retention', 'admins'].includes(tab)) {
         this.activeTab.set(tab);
       }
     });

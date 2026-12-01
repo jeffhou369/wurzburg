@@ -1,3 +1,4 @@
+import { verifyAdminSettings } from './admin-settings';
 import { expect, test, type Page } from '@playwright/test';
 import { PageWatch, env, loginLocal, loginOrg, logout, receivedMails, setSwitchHosts } from './support';
 
@@ -77,7 +78,6 @@ test('設定精靈：走完五個步驟', async () => {
   // 步驟 2：驗證來源，以實際的組織帳號測試登入
   await expect(wizard.getByRole('heading', { name: '步驟 2：一般使用者驗證來源' })).toBeVisible();
   await wizard.getByLabel('AD 伺服器網址 *').fill(env.ldap.url);
-  await wizard.getByLabel('啟用 TLS 加密連線（強烈建議生產環境保持勾選）').uncheck();
   await wizard.getByLabel('查詢帳號 DN').fill(env.ldap.bindDn);
   await wizard.getByLabel('查詢密碼').fill(env.ldap.bindPw);
   await wizard.getByLabel('搜尋 Base DN *').fill(env.ldap.baseDn);
@@ -138,13 +138,23 @@ test('設定精靈：走完五個步驟', async () => {
 
 test('外殼：側欄可折疊並記住偏好，右上操作不再放在側欄底部', async () => {
   await page.goto('/');
+  // 內容填滿側欄以外的可用區域，不再受固定最大寬度限制。
+  const originalViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect.poll(async () => (await page.locator('.workspace-inner').boundingBox())!.width).toBe(1592);
+  await expect(page.locator('.data-table')).toBeVisible();
+  expect((await page.locator('.data-table').boundingBox())!.width).toBeGreaterThan(1360);
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('workspace-wide-1920.png') });
+  await page.setViewportSize({ width: 2560, height: 1080 });
+  await expect.poll(async () => (await page.locator('.workspace-inner').boundingBox())!.width).toBe(2232);
+  await page.setViewportSize(originalViewport);
   const sidebar = page.locator('.sidebar');
   await expect(sidebar).toBeVisible();
-  expect((await sidebar.boundingBox())!.width).toBe(264);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(264, 1);
   const workspaceBefore = (await page.locator('.workspace').boundingBox())!.width;
   await expect(page.getByRole('button', { name: '收合側欄', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '收合側欄', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(64);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(64, 1);
   expect((await page.locator('.workspace').boundingBox())!.width).toBeGreaterThan(workspaceBefore);
   await expect(sidebar.getByRole('link', { name: '元件展示' })).toHaveCount(0);
   await expect(sidebar.getByRole('button', { name: '登出', exact: true })).toHaveCount(0);
@@ -181,7 +191,7 @@ test('外殼：側欄可折疊並記住偏好，右上操作不再放在側欄�
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.screenshot({ animations: 'disabled', path: test.info().outputPath('shell-collapsed-dark.png') });
   await page.reload();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(64);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(64, 1);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
   // 手機抽屜使用完整寬度，不受桌面折疊偏好影響；關閉後焦點回到選單按鈕。
@@ -195,7 +205,7 @@ test('外殼：側欄可折疊並記住偏好，右上操作不再放在側欄�
   await page.screenshot({ animations: 'disabled', path: test.info().outputPath('shell-mobile-dark.png') });
   await menu.click();
   await expect(sidebar).toBeVisible();
-  expect((await sidebar.boundingBox())!.width).toBe(264);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(264, 1);
   await expect.poll(async () => (await sidebar.boundingBox())!.x).toBe(0);
   await expect(sidebar.locator('.nav-label').first()).toBeVisible();
   const closeMenu = sidebar.getByRole('button', { name: '關閉導覽側欄', exact: true });
@@ -223,24 +233,24 @@ test('外殼：側欄可折疊並記住偏好，右上操作不再放在側欄�
   await expect(sidebar).toHaveCount(0);
   await page.setViewportSize({ width: 901, height: 812 });
   await expect(menu).toBeHidden();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(64);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(64, 1);
   await page.setViewportSize(viewport);
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(64);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(64, 1);
   await page.getByRole('button', { name: '展開側欄', exact: true }).focus();
   await page.keyboard.press('Enter');
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(264);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(264, 1);
   await page.screenshot({ animations: 'disabled', path: test.info().outputPath('shell-expanded-dark.png') });
   await theme.click();
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
   await page.screenshot({ animations: 'disabled', path: test.info().outputPath('shell-expanded-light.png') });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('button', { name: '收合側欄', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(64);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(64, 1);
   expect(await page.locator('.app-shell').evaluate((element) =>
     parseFloat(getComputedStyle(element).transitionDuration),
   )).toBeLessThanOrEqual(0.001);
   await page.getByRole('button', { name: '展開側欄', exact: true }).click();
-  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(264);
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeCloseTo(264, 1);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 });
 
@@ -274,6 +284,71 @@ test('郵件設定：未另按儲存時，測試寄信仍採用新輸入的密�
   await expect(settings.locator('.test-result.success')).toBeVisible();
   await expect.poll(mailCount).toBe(before + 2);
 });
+
+test('通知紀錄：欄位分配保留狀態與時間，窄螢幕只在表格內捲動', async () => {
+  const viewport = page.viewportSize()!;
+  const recipient = 'notification-layout-recipient-without-spaces@example.test';
+  await page.goto('/settings?tab=mail');
+  const settings = page.locator('app-mail-settings');
+  const password = settings.getByLabel('認證密碼', { exact: true });
+  await expect(settings.getByLabel('SMTP 伺服器主機 *')).toHaveValue(env.smtp.host);
+  try {
+    // 使用真正的 SMTP 拒絕建立合成失敗紀錄，不攔截 API 或直接寫資料庫。
+    await password.fill('LayoutBadSmtp#2026');
+    await settings.getByPlaceholder('請輸入測試收件人信箱').fill(recipient);
+    await settings.getByRole('button', { name: '儲存並寄出測試信', exact: true }).click();
+    await expect(settings.locator('.test-result.error')).toContainText('SMTP', { timeout: 12000 });
+  } finally {
+    await password.fill(env.smtp.pw);
+    await settings.getByRole('button', { name: '儲存郵件設定', exact: true }).click();
+    await expect(password).toHaveValue('');
+  }
+
+  await page.goto('/notifications');
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const table = page.getByRole('table', { name: '寄送紀錄', exact: true });
+  const failed = table.locator('tbody tr').filter({ hasText: recipient });
+  await expect(failed).toHaveCount(1);
+  await expect(failed.locator('.status-cell')).toHaveText('失敗');
+  await expect(failed.locator('.type-cell')).toHaveText('測試信');
+  await expect(failed.locator('.attempts-cell')).toHaveText('3');
+  await expect(failed.locator('.recipient-cell')).toHaveText(recipient);
+  await expect(failed.locator('.error-cell')).toContainText('SMTP');
+  for (const selector of ['.status-cell', '.type-cell', '.attempts-cell', '.time-cell']) {
+    await expect(failed.locator(selector)).toHaveCSS('white-space', 'nowrap');
+    expect(await failed.locator(selector).evaluate((element) =>
+      element.scrollWidth <= element.clientWidth + 1,
+    )).toBe(true);
+  }
+  expect((await failed.locator('.error-cell').boundingBox())!.width /
+    (await table.boundingBox())!.width).toBeCloseTo(0.22, 2);
+  await page.getByLabel('狀態篩選：').selectOption('failed');
+  await expect(failed).toBeVisible();
+  await expect(table.locator('.status-cell')).toHaveText(['失敗']);
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('notifications-wide-light.png') });
+  await page.getByRole('button', { name: '切換外觀主題' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('notifications-wide-dark.png') });
+
+  for (const width of [1366, 375]) {
+    await page.setViewportSize({ width, height: 900 });
+    const region = page.getByRole('region', { name: '寄送紀錄表格，可水平捲動' });
+    await expect(region).toBeVisible();
+    expect(await region.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await region.focus();
+    const before = await region.evaluate((element) => element.scrollLeft);
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => region.evaluate((element) => element.scrollLeft)).toBeGreaterThan(before);
+  }
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('notifications-mobile-dark.png') });
+  await page.getByRole('button', { name: '切換外觀主題' }).click();
+  await expect(page.locator('html')).not.toHaveAttribute('data-theme', 'dark');
+  await page.screenshot({ animations: 'disabled', path: test.info().outputPath('notifications-mobile-light.png') });
+  await page.setViewportSize(viewport);
+});
+
+test('管理員帳號：建立與停用', async () => { await verifyAdminSettings(page); });
 
 test('工作臺：未登記位址以文字標示狀態', async () => {
   await page.getByRole('link', { name: '首頁工作臺' }).click();
@@ -334,8 +409,10 @@ test('裁決衝突', async () => {
   await expect(page.getByText('同步中')).toBeHidden({ timeout: 30_000 });
 
   await page.getByRole('link', { name: '衝突' }).click();
-  await expect(page.getByRole('heading', { name: '衝突' })).toBeVisible();
-  await page.getByRole('row', { name: /10\.10\.10\.50/ }).click();
+  await expect(page.getByRole('heading', { name: 'MAC 衝突告警', level: 1, exact: true })).toBeVisible();
+  const conflictIP = page.getByRole('button', {name: '10.10.10.50', exact: true});
+  await conflictIP.focus();
+  await page.keyboard.press('Enter');
   await page.getByText('採信新的 MAC，保留既有登記（擁有者更換設備）').click();
   await page.getByLabel('選擇採信之 MAC').selectOption('00:0c:29:99:99:50');
   await page.getByLabel('處置說明（選填）').fill('確認更換網卡');
@@ -355,4 +432,58 @@ test('把網段改為不納管', async () => {
   await page.getByRole('button', { name: '關閉視窗' }).click();
   await page.getByRole('link', { name: '首頁工作臺' }).click();
   await expect(page.getByRole('cell', { name: '10.10.30.10' })).toHaveCount(0);
+});
+
+test('手動網段：修改排除與 CIDR，刪除後登記回到原納管網段', async () => {
+  await page.getByRole('link', { name: '網段' }).click();
+  await page.getByRole('button', { name: '手動新增網段' }).click();
+  const create = page.getByRole('dialog', { name: '手動新增網段' });
+  await create.getByLabel('IPv4 CIDR').fill('10.10.10.48/28');
+  await create.getByLabel('網段說明').fill('瀏覽器驗收暫用');
+  await create.getByRole('button', { name: '建立並設為納管' }).click();
+  await page.getByRole('button', { name: '10.10.10.48/28', exact: true }).click();
+
+  const sheet = page.getByRole('dialog', { name: /網段詳情/ });
+  await sheet.getByLabel('起始 IP').fill('10.10.10.54');
+  await sheet.getByLabel('結束 IP').fill('10.10.10.55');
+  await sheet.getByRole('button', { name: '新增排除', exact: true }).click();
+  await expect(sheet.getByText('10.10.10.54 – 10.10.10.55')).toBeVisible();
+
+  // 擴大到已登記的 .53 先看真實預覽並取消，確保這筆登記仍在。
+  await sheet.getByRole('button', { name: '修改排除範圍' }).click();
+  const startIP = sheet.getByLabel('起始 IP');
+  await expect(startIP).toHaveValue('10.10.10.54');
+  await expect(sheet.getByLabel('結束 IP')).toHaveValue('10.10.10.55');
+  await startIP.fill('10.10.10.53');
+  const [expansion] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && /\/subnets\/\d+\/exclusions\/\d+\/preview$/.test(response.url())),
+    sheet.getByRole('button', { name: '儲存排除範圍' }).click(),
+  ]);
+  expect(expansion.request().postDataJSON()).toMatchObject({ start_ip: '10.10.10.53', end_ip: '10.10.10.55' });
+  expect(expansion.status()).toBe(200);
+  expect(await expansion.json()).toMatchObject({ total_ip_records: 1, owned_ip_records: 1, requires_confirm: true });
+  const confirm = page.getByRole('alertdialog');
+  await expect(confirm.getByText(/將直接刪除 1 筆 IP 紀錄（其中 1 筆已有擁有者）/)).toBeVisible();
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await sheet.getByLabel('起始 IP').fill('10.10.10.54');
+  await sheet.getByLabel('結束 IP').fill('10.10.10.54');
+  await sheet.getByRole('button', { name: '儲存排除範圍' }).click();
+  await expect(sheet.getByText('10.10.10.54 – 10.10.10.54')).toBeVisible();
+
+  await sheet.getByLabel('修正網段 CIDR').fill('10.10.10.48/29');
+  await sheet.getByRole('button', { name: '儲存網段', exact: true }).click();
+  await expect(sheet.getByRole('heading', { name: '網段詳情：10.10.10.48/29' })).toBeVisible();
+  const [preview] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST' && /\/subnets\/\d+\/delete\/preview$/.test(response.url())),
+    sheet.getByRole('button', { name: '刪除手動網段', exact: true }).click(),
+  ]);
+  expect(preview.ok()).toBe(true);
+  expect(await preview.json()).toMatchObject({ total_ip_records: 0, owned_ip_records: 0, requires_confirm: false });
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '10.10.10.48/29', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: '首頁工作臺' }).click();
+  const preserved = page.getByRole('row', { name: /10\.10\.10\.53/ });
+  await expect(preserved).toContainText('已登記');
+  await expect(preserved).toContainText('10.10.10.0/24');
 });

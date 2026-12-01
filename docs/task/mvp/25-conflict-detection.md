@@ -49,6 +49,10 @@ Blocked by: 13
 - 後端 `internal/reconciliation/service.go` & `internal/conflicts/handler.go`：實作多 MAC 並存衝突偵測、已登記 IP 換 MAC 開衝突、未登記 IP 換 MAC 直接更新並記歷程、利用 DB 唯一鍵保證每 IP 至多一筆未解消衝突、不一致消失時自動標記 `auto_vanished`。
 - 前端 `conflicts.page.ts`：衝突列表、狀態文字膠囊與側欄未處理數連動。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `ip_conflicts` 的未解消衝突唯一鍵。第 43 張 E 新增 `conflict_sources` 保存逐 MAC／來源時間；舊紀錄依現存觀測回填可證明的時間，無法還原已消失來源的歷史。
+
 ## 參考
 
 - 開發規格第 3.6 節

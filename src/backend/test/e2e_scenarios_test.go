@@ -110,7 +110,7 @@ func TestE2EScenarios(t *testing.T) {
 
 		// 步驟 2：驗證來源（AD），並以實際的組織帳號測試
 		admin.must(http.MethodPut, "/api/v1/settings/auth-source", map[string]any{
-			"active_source": "ad", "ad_url": e.ldap.url, "ad_use_tls": false,
+			"active_source": "ad", "ad_url": e.ldap.url, "ad_use_tls": true,
 			"ad_bind_dn": ldapSimBindDN, "ad_bind_password": ldapSimBindPassword,
 			"ad_base_dn": ldapSimBaseDN, "ad_allowed_group": ldapSimAllowedGroup,
 			"ad_user_attr": "sAMAccountName", "ad_mail_attr": "mail", "ad_name_attr": "displayName",

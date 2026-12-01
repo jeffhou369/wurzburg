@@ -35,6 +35,7 @@ export const WORKBENCH_TEXT = {
     exportExcel: (total: number) => `匯出 Excel (${total})`,
   },
   filters: {
+    allSwitches: '全部交換器',
     allSubnets: '全部網段',
     allPresence: '全部在線狀態',
     allRegistration: '全部登記狀態',
@@ -128,6 +129,7 @@ export const WORKBENCH_TEXT = {
     confirm: '確認批次釋放',
   },
   toast: {
+    skippedItems: '批次操作未完成的 IP 紀錄',
     registerSucceeded: '登記成功',
     registerFailed: '登記失敗',
     saveSucceeded: '變更已儲存',

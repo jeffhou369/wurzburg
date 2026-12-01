@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import {
   Component,
   ElementRef,
@@ -516,7 +517,9 @@ function readSidebarPreference(): boolean {
         padding: 28px 32px;
       }
       .workspace-inner {
-        max-width: 1360px;
+        width: 100%;
+        max-width: none;
+        min-width: 0;
         margin: 0 auto;
       }
       .workspace-actions {
@@ -598,6 +601,7 @@ function readSidebarPreference(): boolean {
   ],
 })
 export class ShellLayoutComponent implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly text = SHELL_TEXT;
@@ -670,8 +674,9 @@ export class ShellLayoutComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    this.http.get<{ campus_name: string }>('/api/v1/settings/campus').subscribe({
+    this.http.get<{ campus_name: string; timezone: string }>('/api/v1/settings/campus').subscribe({
       next: (res) => {
+        if (res.timezone) this.campusTime.zone.set(res.timezone);
         if (res.campus_name) {
           this.campusName.set(res.campus_name);
           document.title = this.text.documentTitle(res.campus_name);

@@ -3,8 +3,16 @@ package test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/pem"
 	"fmt"
+	"math/big"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -46,8 +54,10 @@ type ldapSimUser struct {
 }
 
 type ldapSim struct {
-	container testcontainers.Container
-	url       string // ldap://127.0.0.1:<port>
+	container   testcontainers.Container
+	url         string
+	startTLSURL string
+	roots       *x509.CertPool
 }
 
 // ldapSimADSchema 定義 AD 形狀的使用者類別；名稱與 OID 取自 Active Directory schema。
@@ -73,6 +83,9 @@ include /sim/ad.schema
 modulepath /usr/lib/ldap
 moduleload back_mdb
 pidfile /sim/slapd.pid
+
+TLSCertificateFile /sim/cert.pem
+TLSCertificateKeyFile /sim/key.pem
 
 database mdb
 suffix "` + ldapSimBaseDN + `"
@@ -122,24 +135,27 @@ func ldapSimLDIF(users []ldapSimUser) []byte {
 func startLDAPSim(t *testing.T, users []ldapSimUser) *ldapSim {
 	t.Helper()
 	ctx := context.Background()
+	cert, key, roots := ldapSimCertificate(t)
 	script := strings.Join([]string{
 		"mkdir -p /sim/db",
 		"slapadd -f /sim/slapd.conf -l /sim/data.ldif",
-		"exec slapd -f /sim/slapd.conf -h ldap://0.0.0.0:389/ -d stats",
+		"exec slapd -f /sim/slapd.conf -h 'ldaps://0.0.0.0:636/ ldap://0.0.0.0:389/' -d stats",
 	}, " && ")
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        ldapSimImage,
-			ExposedPorts: []string{"389/tcp"},
+			ExposedPorts: []string{"636/tcp", "389/tcp"},
 			Cmd:          []string{"/bin/sh", "-c", script},
 			Files: []testcontainers.ContainerFile{
+				{Reader: bytes.NewReader(cert), ContainerFilePath: "/sim/cert.pem", FileMode: 0o644},
+				{Reader: bytes.NewReader(key), ContainerFilePath: "/sim/key.pem", FileMode: 0o600},
 				{Reader: strings.NewReader(ldapSimConf), ContainerFilePath: "/sim/slapd.conf", FileMode: 0o644},
 				{Reader: strings.NewReader(ldapSimADSchema), ContainerFilePath: "/sim/ad.schema", FileMode: 0o644},
 				{Reader: bytes.NewReader(ldapSimLDIF(users)), ContainerFilePath: "/sim/data.ldif", FileMode: 0o644},
 			},
 			WaitingFor: wait.ForAll(
 				wait.ForLog("slapd starting"),
-				wait.ForListeningPort("389/tcp"),
+				wait.ForListeningPort("636/tcp"),
 			).WithDeadline(90 * time.Second),
 		},
 		Started: true,
@@ -149,11 +165,15 @@ func startLDAPSim(t *testing.T, users []ldapSimUser) *ldapSim {
 	}
 	t.Cleanup(func() { _ = testcontainers.TerminateContainer(c) })
 
-	port, err := c.MappedPort(ctx, "389/tcp")
+	port, err := c.MappedPort(ctx, "636/tcp")
 	if err != nil {
 		t.Fatalf("取得 LDAP 模擬伺服器的埠失敗: %v", err)
 	}
-	return &ldapSim{container: c, url: fmt.Sprintf("ldap://127.0.0.1:%d", port.Num())}
+	ldapPort, err := c.MappedPort(ctx, "389/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &ldapSim{container: c, startTLSURL: fmt.Sprintf("ldap://127.0.0.1:%d", ldapPort.Num()), url: fmt.Sprintf("ldaps://127.0.0.1:%d", port.Num()), roots: roots}
 }
 
 // stop 終止 LDAP 模擬伺服器，模擬驗證來源中斷。
@@ -165,3 +185,34 @@ func (s *ldapSim) stop(t *testing.T) {
 }
 
 func base64Std(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+// 每次為隔離的模擬器產生獨立金鑰與信任根，維持正式用戶端的憑證及主機名檢查。
+func ldapSimCertificate(t *testing.T) (certPEM, keyPEM []byte, roots *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Wurzburg LDAP simulator"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, BasicConstraintsValid: true, IsCA: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	roots = x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certPEM) {
+		t.Fatal("模擬器憑證無法匯入")
+	}
+	return certPEM, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: secret}), roots
+}

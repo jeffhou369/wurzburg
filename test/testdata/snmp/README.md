@@ -1,5 +1,7 @@
 # SNMP 測試資料與 Cisco 交換器回應範例總結
 
+Jeff 已在測試環境確認兩個目標平台可取得資料。本目錄標為「推定」的檔案仍是文件衍生的模擬樣本。詳見[第 36 張簽核](../../../docs/task/mvp/36-real-device-verification.md)。
+
 本目錄存放依據原廠規格與公開 MIB 定義整理之 Cisco IOS-XE 與 NX-OS 回應範例資料，作為自動化測試與 SNMP 模擬器之回放資料。
 
 ## 1. 檔案清單

@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -118,28 +120,25 @@ func (h *Handler) handleUpdateMailSettings(w http.ResponseWriter, r *http.Reques
 	}
 
 	ctx := r.Context()
+	rcptJSON, _ := json.Marshal(req.AdminRecipients)
+	values := map[string]string{
+		"smtp_host": req.SMTPHost, "smtp_port": strconv.Itoa(req.SMTPPort), "smtp_tls_mode": req.SMTPTLSMode,
+		"smtp_username": req.SMTPUsername, "smtp_sender": req.SenderAddress, "admin_recipients": string(rcptJSON),
+	}
 	if req.WeeklySummaryCron != "" {
 		if err := validateWeeklyCron(req.WeeklySummaryCron); err != nil {
 			auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
 			return
 		}
-		_ = h.settings.Set(ctx, "weekly_summary_cron", strings.TrimSpace(req.WeeklySummaryCron))
+		values["weekly_summary_cron"] = strings.TrimSpace(req.WeeklySummaryCron)
 	}
-
-	_ = h.settings.Set(ctx, "smtp_host", req.SMTPHost)
-	_ = h.settings.Set(ctx, "smtp_port", fmt.Sprintf("%d", req.SMTPPort))
-	_ = h.settings.Set(ctx, "smtp_tls_mode", req.SMTPTLSMode)
-	_ = h.settings.Set(ctx, "smtp_username", req.SMTPUsername)
-	_ = h.settings.Set(ctx, "smtp_sender", req.SenderAddress)
-
-	rcptJSON, _ := json.Marshal(req.AdminRecipients)
-	_ = h.settings.Set(ctx, "admin_recipients", string(rcptJSON))
-
+	secrets := map[string]string{}
 	if req.SMTPPassword != "" {
-		if err := h.settings.SetSecret(ctx, "smtp_password", req.SMTPPassword); err != nil {
-			auth.WriteError(w, http.StatusInternalServerError, "secret_error", err.Error())
-			return
-		}
+		secrets["smtp_password"] = req.SMTPPassword
+	}
+	if err := h.settings.SetManyWithSecrets(ctx, values, secrets); err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "settings_error", "郵件設定儲存失敗")
+		return
 	}
 
 	u := auth.UserFromContext(ctx)
@@ -349,7 +348,7 @@ func (h *Handler) handleListStates(w http.ResponseWriter, r *http.Request) {
 	}
 	notifType := r.URL.Query().Get("notif_type")
 
-	where := ` WHERE is_notified = TRUE`
+	where := ` WHERE (is_notified = TRUE OR delivery_pending = TRUE)`
 	var args []any
 	if notifType != "" {
 		where += ` AND notif_type = ?`
@@ -418,7 +417,39 @@ func (h *Handler) handleResetDedupState(w http.ResponseWriter, r *http.Request) 
 		auth.WriteError(w, http.StatusBadRequest, "bad_request", "必須指定去重鍵")
 		return
 	}
-	_, err := h.db.ExecContext(r.Context(), `DELETE FROM notification_states WHERE dedup_key = ?`, dedupKey)
+	var req struct {
+		Action string `json:"action"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			auth.WriteError(w, http.StatusBadRequest, "bad_request", "通知狀態操作格式無效")
+			return
+		}
+	}
+	ctx := r.Context()
+	var err error
+	switch req.Action {
+	case "", "reset":
+		_, err = h.db.ExecContext(ctx, `DELETE FROM notification_states WHERE dedup_key=? AND delivery_pending=FALSE`, dedupKey)
+	case "confirmed_sent", "retry":
+		// 單次投遞最久 30 秒，共三次嘗試。保護尚在 SMTP 交握中的輪次。
+		now := h.clock.Now()
+		var result sql.Result
+		result, err = h.db.ExecContext(ctx, `UPDATE notification_states SET is_notified=?,delivery_pending=FALSE,notified_at=?,updated_at=?
+    WHERE dedup_key=? AND delivery_pending=TRUE AND updated_at<=?`, req.Action == "confirmed_sent", now, now, dedupKey, now.Add(-3*time.Minute))
+		if err == nil {
+			var n int64
+			n, err = result.RowsAffected()
+			if err == nil && n == 0 {
+				auth.WriteError(w, http.StatusConflict, "state_changed", "狀態已變更或仍在寄送，請稍後重新整理")
+				return
+			}
+		}
+	default:
+		auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_action", "無效的通知狀態操作")
+		return
+	}
+
 	if err != nil {
 		auth.WriteError(w, http.StatusInternalServerError, "db_error", "重設去重狀態失敗")
 		return
@@ -426,7 +457,7 @@ func (h *Handler) handleResetDedupState(w http.ResponseWriter, r *http.Request) 
 	u := auth.UserFromContext(r.Context())
 	if h.audit != nil && u != nil {
 		h.audit.Log(r.Context(), u.Username, u.Role, r.RemoteAddr, "notification.reset_dedup", "notification_state", dedupKey,
-			"手動重設未登記通知去重狀態", nil)
+			"處理通知狀態", map[string]any{"action": req.Action})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

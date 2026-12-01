@@ -40,6 +40,7 @@ export const SETTINGS_PAGE_TEXT = {
   subtitle: '管理園區基本資訊、驗證來源、SMTP 通知、本地 OUI 資料與政策參數',
   tabs: {
     campus: '園區與精靈',
+    admins: '管理員帳號',
     auth: '驗證來源 (AD / RADIUS)',
     mail: '郵件與通知',
     oui: '本地 OUI 資料庫',
@@ -84,4 +85,23 @@ export const RETENTION_TEXT = {
   saved: '政策已更新',
   saveFailed: '儲存失敗',
   saveFailedHint: '請檢查輸入數值',
+} as const;
+
+export const ADMIN_TEXT = {
+  title: '本機管理員帳號',
+  account: '帳號',
+  name: '顯示名稱',
+  password: '密碼',
+  create: '建立管理員',
+  status: '狀態',
+  action: '操作',
+  enabled: '啟用中',
+  disabled: '已停用',
+  enable: '啟用',
+  disable: '停用',
+  retry: '重新載入',
+  loadFailed: '無法讀取管理員清單',
+  saveFailed: '管理員異動失敗',
+  created: '已建立管理員帳號',
+  updated: '已變更管理員狀態',
 } as const;

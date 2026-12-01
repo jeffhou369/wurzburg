@@ -131,6 +131,51 @@ paths:
         default:
           $ref: './common.yaml#/components/responses/Error'
 
+    delete:
+      tags: [Subnets]
+      summary: 刪除手動新增的網段，仍屬其他納管網段的位址保留登記
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preview_token:
+                  type: string
+      responses:
+        '204':
+          description: 網段與已確認的 IP 紀錄已刪除
+        default:
+          $ref: './common.yaml#/components/responses/Error'
+
+  subnet_delete_preview:
+    post:
+      tags: [Subnets]
+      summary: 預覽刪除手動網段的影響
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: 預覽結果
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/DeletePreviewResponse'
+        default:
+          $ref: './common.yaml#/components/responses/Error'
+
   subnet_cidr_preview:
     post:
       tags: [Subnets]
@@ -282,7 +327,71 @@ paths:
         default:
           $ref: './common.yaml#/components/responses/Error'
 
+  exclusions_edit_preview:
+    post:
+      tags: [Subnets]
+      summary: 預覽修改指定排除範圍將刪除的 IP 紀錄
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: exclusionId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExclusionRangeCreateRequest'
+      responses:
+        '200':
+          description: 預覽結果
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/DeletePreviewResponse'
+        default:
+          $ref: './common.yaml#/components/responses/Error'
+
   exclusions_item:
+    put:
+      tags: [Subnets]
+      summary: 修改指定網段內既有排除範圍
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+        - name: exclusionId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExclusionRangeCreateRequest'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExclusionRange'
+        default:
+          $ref: './common.yaml#/components/responses/Error'
     delete:
       tags: [Subnets]
       summary: 移除排除範圍

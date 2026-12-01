@@ -6,7 +6,7 @@
 #
 # 產出格式：
 #   - SPDX 2.3（JSON 格式）：符合 Linux Foundation 與 ISO/IEC 5230:2020 標準。
-#   - CycloneDX 1.6（JSON 格式）：符合 OWASP 軟體供應鏈安全標準。
+#   - CycloneDX（JSON 格式，版本見產出檔）：符合 OWASP 軟體供應鏈安全標準。
 #
 # 下載與留存：
 #   產出檔案打包上傳為 GitHub Actions 成果物（Artifact，名稱格式為
@@ -85,8 +85,10 @@ jobs:
           spdx_file="wurzburg-sbom.spdx.json"
           cyclonedx_file="wurzburg-sbom.cyclonedx.json"
 
-          total_spdx=$(jq '.packages | length' "${spdx_file}" 2>/dev/null || echo 0)
-          total_cdx=$(jq '.components | length' "${cyclonedx_file}" 2>/dev/null || echo 0)
+          spdx_version=$(jq -er '.spdxVersion | select(type == "string")' "${spdx_file}")
+          cdx_version=$(jq -er '.specVersion | select(type == "string")' "${cyclonedx_file}")
+          total_spdx=$(jq -e '.packages | select(type == "array") | length' "${spdx_file}")
+          total_cdx=$(jq -e '.components | select(type == "array") | length' "${cyclonedx_file}")
           ecosystems=$(jq -r 'if (.components // [] | length) == 0 then "- 尚無偵測到相依元件" else ([.components[] | (.purl // "" | (try capture("^pkg:(?<type>[^/]+)/").type catch "other"))] | group_by(.) | map("- \(.[0])：\(length) 個") | .[]) end' "${cyclonedx_file}" 2>/dev/null || echo "- 無法解析生態系分佈")
 
           {
@@ -94,8 +96,8 @@ jobs:
             echo
             echo "| 格式 | 檔案名稱 | 紀錄項目數 |"
             echo "| --- | --- | --- |"
-            echo "| SPDX 2.3 (JSON) | \`${spdx_file}\` | ${total_spdx} |"
-            echo "| CycloneDX 1.6 (JSON) | \`${cyclonedx_file}\` | ${total_cdx} |"
+            echo "| ${spdx_version} (JSON) | \`${spdx_file}\` | ${total_spdx} |"
+            echo "| CycloneDX ${cdx_version} (JSON) | \`${cyclonedx_file}\` | ${total_cdx} |"
             echo
             echo "#### 依套件生態系分佈（CycloneDX）"
             echo "${ecosystems}"

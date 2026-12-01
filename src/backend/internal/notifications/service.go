@@ -532,7 +532,7 @@ func (s *Service) RunExpiryReminders(ctx context.Context) (int, error) {
 	}
 
 	now := s.clock.Now()
-	today := time.Date(now.In(loc).Year(), now.In(loc).Month(), now.In(loc).Day(), 0, 0, 0, 0, loc)
+	today := calendarDay(now, loc)
 
 	// 查詢所有已有擁有者且具有到期日之有效登記
 	rows, err := s.db.QueryContext(
@@ -550,73 +550,50 @@ func (s *Service) RunExpiryReminders(ctx context.Context) (int, error) {
 	defer func() { _ = rows.Close() }()
 
 	// 讀取既有到期催認之去重狀態
-	stateRows, err := s.db.QueryContext(ctx, `SELECT dedup_key FROM notification_states WHERE notif_type = 'expiry_reminder' AND is_notified = TRUE`)
+	stateRows, err := s.db.QueryContext(ctx, `SELECT dedup_key, is_notified, delivery_pending FROM notification_states WHERE notif_type = 'expiry_reminder'`)
 	if err != nil {
 		return 0, fmt.Errorf("查詢到期去重狀態失敗: %w", err)
 	}
 	defer func() { _ = stateRows.Close() }()
 
-	notifiedKeys := make(map[string]bool)
+	states := make(map[string]expiryState)
 	for stateRows.Next() {
-		var k string
-		if err := stateRows.Scan(&k); err == nil {
-			notifiedKeys[k] = true
+		var key string
+		var state expiryState
+		if err := stateRows.Scan(&key, &state.notified, &state.pending); err != nil {
+			return 0, err
 		}
+		states[key] = state
 	}
-
+	if err := stateRows.Err(); err != nil {
+		return 0, err
+	}
 	var candidates []dueReminderRecord
 	for rows.Next() {
 		var it dueReminderRecord
 		var exp, conf time.Time
 		if err := rows.Scan(&it.ID, &it.IPAddress, &it.MACAddress, &it.VendorName, &it.DeviceType, &it.Notes, &it.SubnetCIDR, &it.OwnerMail, &it.Presence, &exp, &conf); err != nil {
-			continue
+			return 0, err
 		}
 		it.ExpiresAt = exp
 		it.ConfirmedAt = conf
 
-		expDay := time.Date(exp.In(loc).Year(), exp.In(loc).Month(), exp.In(loc).Day(), 0, 0, 0, 0, loc)
-		diffDays := int(today.Sub(expDay).Hours() / 24)
-		expDateStr := expDay.Format("2006-01-02")
-
-		// 判定各輪次：
-		// 1. 到期前 advanceDays (例如 -14 天) -> Round 1
-		// 2. 到期當天 (0 天) -> Round 2
-		// 3. 逾期後每 intervalDays (例如 +7, +14, +21, +28 天) -> Round 2+k
-		var curRound int
-		var isExpired, isFinal bool
-
-		if diffDays >= -advanceDays && diffDays < 0 {
-			curRound = 1
-			isExpired = false
-		} else if diffDays >= 0 && diffDays < intervalDays {
-			curRound = 2
-			isExpired = true
-		} else if diffDays >= intervalDays {
-			k := diffDays / intervalDays
-			if k > maxReminders {
-				continue // 催到上限後停止寄信，不自動釋放
-			}
-			curRound = 2 + k
-			isExpired = true
-			if k == maxReminders {
-				isFinal = true
-			}
-		} else {
-			continue // 尚未進入任何催認時段
+		expDay := calendarDay(exp, loc)
+		diffDays := int(today.Sub(expDay) / (24 * time.Hour))
+		round := dueRound(it.IPAddress, expDay.Format("2006-01-02"), diffDays, advanceDays, intervalDays, maxReminders, states)
+		if round == 0 {
+			continue
 		}
-
-		dKey := dedupkey.Expiry(it.IPAddress, expDateStr, curRound)
-		if notifiedKeys[dKey] {
-			continue // 該輪次已寄送過
-		}
-
-		it.Round = curRound
-		it.IsExpired = isExpired
-		it.IsFinal = isFinal
-		it.DedupKey = dKey
+		it.Round = round
+		it.IsExpired = diffDays >= 0
+		it.IsFinal = round == 2+maxReminders && maxReminders > 0
+		it.DedupKey = dedupkey.Expiry(it.IPAddress, expDay.Format("2006-01-02"), round)
 		candidates = append(candidates, it)
 	}
 
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 	if len(candidates) == 0 {
 		return 0, nil
 	}
@@ -739,6 +716,13 @@ func (s *Service) RunExpiryReminders(ctx context.Context) (int, error) {
 			HTMLBody: htmlBody,
 		}
 
+		reserved, err := s.reserveExpiry(ctx, items, now)
+		if err != nil {
+			return sentTotal, err
+		}
+		if !reserved {
+			continue
+		}
 		var sendErr error
 		if sm, ok := s.mailer.(*mailer.SMTPMailer); ok {
 			_, sendErr = sm.SendWithTracking(ctx, "expiry_reminder", items[0].DedupKey, mailMsg)
@@ -747,28 +731,12 @@ func (s *Service) RunExpiryReminders(ctx context.Context) (int, error) {
 			s.recordDirectLog(ctx, "expiry_reminder", items[0].DedupKey, []string{mailAddr}, cc, subject, sendErr)
 		}
 
+		if err := s.finishExpiry(ctx, items, sendErr == nil, now); err != nil {
+			return sentTotal, fmt.Errorf("催認寄送結果無法寫入，請核對通知紀錄後處理待確認的輪次: %w", err)
+		}
 		if sendErr != nil {
-			continue // 寄送失敗則不標記為已通知，保留供下次重試
+			continue
 		}
-
-		// 寄送成功：寫入去重狀態
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err == nil {
-			stmt, err := tx.PrepareContext(
-				ctx,
-				`INSERT INTO notification_states (dedup_key, notif_type, is_notified, notified_at, updated_at)
-				 VALUES (?, 'expiry_reminder', TRUE, ?, ?)
-				 ON DUPLICATE KEY UPDATE is_notified = TRUE, notified_at = VALUES(notified_at), updated_at = VALUES(updated_at)`,
-			)
-			if err == nil {
-				for _, it := range items {
-					_, _ = stmt.ExecContext(ctx, it.DedupKey, now, now)
-				}
-				_ = stmt.Close()
-			}
-			_ = tx.Commit()
-		}
-
 		sentTotal += len(items)
 	}
 

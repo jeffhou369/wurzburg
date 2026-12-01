@@ -46,6 +46,7 @@ describe('工作臺篩選參數', () => {
     expect(filtersToBatchFilter(f)).toEqual({
       search: '',
       subnet_id: 12,
+      switch_id: 0,
       presence: '',
       registration: '',
       expiring_soon: false,

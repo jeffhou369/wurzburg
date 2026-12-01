@@ -3,6 +3,7 @@ package notifications
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -109,7 +110,9 @@ func (t *SchedulerTracker) Tick(ctx context.Context) {
 	}
 
 	if runDaily {
-		_, _ = t.svc.RunExpiryReminders(ctx)
+		if _, err := t.svc.RunExpiryReminders(ctx); err != nil {
+			slog.Error("到期催認未完成", "error", err)
+		}
 		_, _ = t.svc.CleanupOldLogs(ctx)
 	}
 }

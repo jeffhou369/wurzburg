@@ -144,9 +144,9 @@ func (s *Seeder) SeedGateway(subnetID int64, ip, ifName string, switchID int64) 
 	s.T.Helper()
 	now := s.Clock.Now()
 	res, err := s.DB.Exec(
-		`INSERT INTO subnet_gateways (subnet_id, ip_address, if_index, if_name, switch_id, vrf_name, created_at)
-		 VALUES (?, ?, 1, ?, ?, 'default', ?)`,
-		subnetID, ip, ifName, switchID, now,
+		`INSERT INTO subnet_gateways (subnet_id, ip_address, if_index, if_name, switch_id, vrf_name, vrf_config_id, created_at)
+		 SELECT ?, ?, 1, ?, ?, 'default', id, ? FROM vrf_read_configs WHERE switch_id=? AND is_default=TRUE`,
+		subnetID, ip, ifName, switchID, now, switchID,
 	)
 	if err != nil {
 		s.T.Fatalf("建立閘道位址失敗 (%s): %v", ip, err)
@@ -198,6 +198,10 @@ func (s *Seeder) SeedIPRecord(ip, mac string, subnetID int64, opts *IPRecordSeed
 		}
 	}
 
+	var offlineSince *time.Time
+	if presence == "offline" {
+		offlineSince = &lastSeen
+	}
 	var confirmedAt, registeredAt *time.Time
 	if registration == "registered" || registration == "expired" {
 		confirmedAt = &now
@@ -208,11 +212,11 @@ func (s *Seeder) SeedIPRecord(ip, mac string, subnetID int64, opts *IPRecordSeed
 		`INSERT INTO ip_records (
 			ip_address, mac_address, subnet_id, presence, registration,
 			expires_at, confirmed_at, registered_at, first_seen_at, last_seen_at,
-			owner_user_id, owner_mail, vendor_name, notes, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			owner_user_id, owner_mail, vendor_name, notes, created_at, updated_at, offline_since
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ip, mac, subnetID, presence, registration,
 		expiresAt, confirmedAt, registeredAt, now, lastSeen,
-		ownerID, ownerMail, vendor, notes, now, now,
+		ownerID, ownerMail, vendor, notes, now, now, offlineSince,
 	)
 	if err != nil {
 		s.T.Fatalf("建立 IP 紀錄失敗 (%s): %v", ip, err)

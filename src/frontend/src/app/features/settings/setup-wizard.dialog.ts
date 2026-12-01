@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -174,10 +175,7 @@ interface SwitchFormData {
                       placeholder="ldaps://ad.example.com:636"
                     />
                   </div>
-                  <label class="check-row" for="wzAdUseTls">
-                    <input id="wzAdUseTls" type="checkbox" [(ngModel)]="authForm.ad_use_tls" />
-                    <span>{{ text.step2.adUseTls }}</span>
-                  </label>
+                  <p class="field-help">{{ text.step2.adUseTls }}</p>
                   <div class="field-row">
                     <div class="field-group">
                       <label for="wzAdBindDn">{{ text.step2.adBindDn }}</label>
@@ -597,7 +595,12 @@ interface SwitchFormData {
 
         <div class="footer-actions">
           @if (currentStep() < 5) {
-            <button type="button" class="btn btn-secondary" (click)="skipCurrentStep()">
+            <button
+              type="button"
+              class="btn btn-secondary"
+              [disabled]="savingStep()"
+              (click)="skipCurrentStep()"
+            >
               {{ text.footer.skip }}
             </button>
             <button
@@ -609,7 +612,12 @@ interface SwitchFormData {
               {{ savingStep() ? text.footer.saving : text.footer.saveAndContinue }}
             </button>
           } @else {
-            <button type="button" class="btn btn-primary" (click)="finishWizard()">
+            <button
+              type="button"
+              class="btn btn-primary"
+              [disabled]="savingStep()"
+              (click)="finishWizard()"
+            >
               {{ text.footer.finish }}
             </button>
           }
@@ -841,6 +849,7 @@ interface SwitchFormData {
   ],
 })
 export class SetupWizardDialogComponent implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly dialogRef = inject(DialogRef);
   private readonly toast = inject(ToastService);
@@ -914,8 +923,9 @@ export class SetupWizardDialogComponent implements OnInit {
       .get<{ current_step: number; completed: boolean }>('/api/v1/settings/wizard')
       .subscribe({
         next: (res) => {
-          if (res.current_step >= 1 && res.current_step <= 5) {
+          if (!res.completed && res.current_step >= 1 && res.current_step <= 5) {
             this.currentStep.set(res.current_step);
+            if (res.current_step === 5) this.loadSubnets();
           }
         },
         error: () => {},
@@ -956,6 +966,7 @@ export class SetupWizardDialogComponent implements OnInit {
         )
         .subscribe({
           next: () => {
+            this.campusTime.zone.set(this.campusForm.timezone);
             this.advanceStep(2);
           },
           error: (err) => {
@@ -986,9 +997,7 @@ export class SetupWizardDialogComponent implements OnInit {
       this.saveSwitch().subscribe({
         next: () => {
           this.step4Skipped.set(false);
-          this.advanceStep(5);
-          // 進入步驟 5 自動觸發一次同步讀取網段
-          this.triggerSyncAndReloadSubnets();
+          this.advanceStep(5, true);
         },
         error: (err) => {
           this.savingStep.set(false);
@@ -1049,9 +1058,8 @@ export class SetupWizardDialogComponent implements OnInit {
     this.advanceStep(next);
   }
 
-  private advanceStep(next: number): void {
-    this.currentStep.set(next);
-    this.savingStep.set(false);
+  private advanceStep(next: number, syncSubnets = false): void {
+    this.savingStep.set(true);
     // 儲存進度至後端
     this.http
       .put(
@@ -1059,7 +1067,15 @@ export class SetupWizardDialogComponent implements OnInit {
         { current_step: next, completed: false },
         { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
       )
-      .subscribe({ error: () => {} });
+      .subscribe({
+        next: () => {
+          this.currentStep.set(next);
+          this.savingStep.set(false);
+          if (syncSubnets) this.triggerSyncAndReloadSubnets();
+          else if (next === 5) this.loadSubnets();
+        },
+        error: (err) => this.reportSaveError(err, this.text.toast.checkFields),
+      });
   }
 
   testAuth(): void {
@@ -1216,6 +1232,8 @@ export class SetupWizardDialogComponent implements OnInit {
   }
 
   finishWizard(): void {
+    if (this.savingStep()) return;
+    this.savingStep.set(true);
     this.http
       .put(
         '/api/v1/settings/wizard',
@@ -1227,7 +1245,7 @@ export class SetupWizardDialogComponent implements OnInit {
           this.toast.show(this.text.toast.wizardCompleted, 'success');
           this.dialogRef.close(true);
         },
-        error: () => this.dialogRef.close(true),
+        error: (err) => this.reportSaveError(err, this.text.toast.checkFields),
       });
   }
 

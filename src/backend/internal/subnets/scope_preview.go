@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -18,6 +19,7 @@ import (
 // affectedRecord 是範圍變更會刪除的一筆 IP 紀錄；欄位就是 token 綁定與稽核明細所需的全部內容。
 type affectedRecord struct {
 	id            int64
+	subnetID      int64
 	ip            string
 	mac           sql.NullString
 	ownerID       sql.NullInt64
@@ -26,16 +28,25 @@ type affectedRecord struct {
 	expiresAt     sql.NullTime
 }
 
-// loadAffectedRecords 讀取網段內符合 match 的 IP 紀錄（依 id 排序）。lock 為 true 時以 FOR UPDATE 鎖住
-// 該網段全部紀錄（讀取最新已提交內容，且與 purge、對帳以相同的 id 遞增次序加鎖）。
-// 任何查詢、Scan、迭代錯誤，以及無法解析的 IP 都會回傳錯誤，不會被當成「沒有受影響的紀錄」。
-func loadAffectedRecords(ctx context.Context, tx *sql.Tx, subnetID int64, lock bool, match func(ip4 net.IP) bool) ([]affectedRecord, error) {
-	query := `SELECT id, ip_address, mac_address, owner_user_id, owner_mail, expires_at
-	          FROM ip_records WHERE subnet_id = ? ORDER BY id`
-	if lock {
-		query += ` FOR UPDATE`
+// loadCandidates 同時查詢原有歸屬與涵蓋位址，讓舊版資料的 subnet_id 不影響預覽及確認。
+func loadCandidates(ctx context.Context, tx *sql.Tx, subnetID int64, lock bool, networks ...string) ([]affectedRecord, error) {
+	query := `SELECT id, subnet_id, ip_address, mac_address, owner_user_id, owner_mail, expires_at FROM ip_records WHERE subnet_id = ?`
+	args := []any{subnetID}
+	for _, cidr := range networks {
+		_, ipNet, err := net.ParseCIDR(cidr)
+		if err != nil || ipNet.IP.To4() == nil {
+			return nil, fmt.Errorf("網段 %q 無法解析", cidr)
+		}
+		first := binary.BigEndian.Uint32(ipNet.IP.To4())
+		last := first | ^binary.BigEndian.Uint32(ipNet.Mask)
+		query += " OR INET_ATON(ip_address) BETWEEN ? AND ?"
+		args = append(args, first, last)
 	}
-	rows, err := tx.QueryContext(ctx, query, subnetID)
+	query += " ORDER BY id"
+	if lock {
+		query += " FOR UPDATE"
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("查詢 IP 紀錄失敗: %w", err)
 	}
@@ -44,16 +55,14 @@ func loadAffectedRecords(ctx context.Context, tx *sql.Tx, subnetID int64, lock b
 	var out []affectedRecord
 	for rows.Next() {
 		var rec affectedRecord
-		if err := rows.Scan(&rec.id, &rec.ip, &rec.mac, &rec.ownerID, &rec.ownerMail, &rec.expiresAt); err != nil {
+		if err := rows.Scan(&rec.id, &rec.subnetID, &rec.ip, &rec.mac, &rec.ownerID, &rec.ownerMail, &rec.expiresAt); err != nil {
 			return nil, fmt.Errorf("讀取 IP 紀錄失敗: %w", err)
 		}
 		ip4 := net.ParseIP(rec.ip).To4()
 		if ip4 == nil {
 			return nil, fmt.Errorf("IP 紀錄 %d 的位址 %q 不是有效的 IPv4", rec.id, rec.ip)
 		}
-		if match(ip4) {
-			out = append(out, rec)
-		}
+		out = append(out, rec)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("迭代 IP 紀錄失敗: %w", err)
@@ -63,9 +72,6 @@ func loadAffectedRecords(ctx context.Context, tx *sql.Tx, subnetID int64, lock b
 		return nil, fmt.Errorf("關閉 IP 紀錄結果集失敗: %w", err)
 	}
 
-	if err := fillOwnerUsernames(ctx, tx, out); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 

@@ -36,6 +36,10 @@ Blocked by: 15
 - 共用第 15 張之篩選查詢邏輯，確保匯出與畫面完全一致；狀態欄位以文字呈現，IP/MAC 寫為文字儲存格，時間轉為園區時區，並對 `=`/`+`/`-`/`@` 開頭之使用者輸入自動加單引號防止 Excel 公式注入。
 - 已透過 MariaDB 整合測試與 `excelize.OpenReader` 解析驗證所有內容與防注入機制。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `ip_records.yaml` 匯出路由與 `TestWorkbenchRegistrationAndExport`。Excel 內容與使用中篩選須一致；第 43 張 G 驗證輸入尚未套用時匯出仍採畫面已套用條件。
+
 ## 參考
 
 - PRD FR-27、第 10.7.6 節

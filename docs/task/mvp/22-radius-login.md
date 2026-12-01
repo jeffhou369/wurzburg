@@ -34,6 +34,10 @@ Blocked by: 07
 - `internal/authsource/authsource_test.go` 啟動本機 UDP `PacketServer` 完成完整 RFC 2865 交換測試。
 - 說明文件備忘：部署時 RADIUS 伺服器（如 NPS／FreeRADIUS）須將 Würzburg 主機來源 IP 加入允許的 RADIUS Client 清單；因採用 PAP 協定，強烈建議部署於受保護之管理網段或經由安全通道傳輸。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `authsource/radius.go`、`TestRADIUSClient_RealUDPExchange` 與 `settings.yaml`。安裝文件的 RADIUS 章節已說明來源 IP 與 Shared Secret；LDAP 端到端和 RADIUS UDP 測試屬不同範圍。本次設定交易與帳號來源見第 43 張 C。
+
 ## 參考
 
 - 開發規格第 5 節

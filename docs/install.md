@@ -154,37 +154,9 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml --e
 
 ## 6. 資料與備份
 
-> [!WARNING]
-> **請務必建立外部營運備份機制**
-> 1. Würzburg **不內建備份或還原功能**。
-> 2. 所有 IP 紀錄、登記資料、系統設定與稽核紀錄皆存放在 MariaDB 的具名 volume `wurzburg-db-data` 中。執行 `docker compose down -v` 或手動刪除 volume 將導致**資料永久遺失**。
-> 3. 請連同 `infra/.env` 中的 `WURZBURG_SECRET_KEY` 一起妥善異地備份。
+備份由部署環境的系統管理者依資料留存需求自行決定。可沿用虛擬化平台備份整台虛擬機，或以部署平台既有工具備份 MariaDB 的具名 volume `wurzburg-db-data`。採用 volume 方式時，應在資料庫一致的狀態取得快照，另以受保護的方式保存同一部署的 `WURZBURG_SECRET_KEY` 與設定。還原時需使用相符的資料與金鑰，才能繼續使用已加密儲存的憑證。
 
-以下提供營運側自行進行邏輯資料庫備份與還原的範例指令（此為營運維護建議，非產品內建功能保證）：
-
-### 6.1 匯出資料庫備份（`mariadb-dump`）
-
-```sh
-# 將資料庫完整匯出為 SQL 備份檔
-docker compose -f infra/docker-compose.yml exec -T db \
-  mariadb-dump -u wurzburg -p"$WURZBURG_DB_PASSWORD" --single-transaction --routines --triggers wurzburg \
-  > wurzburg_backup_$(date +%Y%m%d_%H%M%S).sql
-```
-
-### 6.2 從備份檔還原資料庫
-
-```sh
-# 1. 暫停應用程式寫入（保持資料庫運行）
-docker compose -f infra/docker-compose.yml stop app
-
-# 2. 匯入備份檔
-docker compose -f infra/docker-compose.yml exec -T db \
-  mariadb -u wurzburg -p"$WURZBURG_DB_PASSWORD" wurzburg \
-  < wurzburg_backup_YYYYMMDD_HHMMSS.sql
-
-# 3. 重新啟動應用程式
-docker compose -f infra/docker-compose.yml start app
-```
+刪除具名 volume（例如執行 `docker compose down -v`）會移除登記、設定與稽核資料。是否安排備份、保存多久及是否演練還原，由部署端管理者決定。
 
 ---
 
@@ -213,7 +185,7 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 
 ### 7.4 系統升級步驟
 
-1. 先依照第 6 節完成資料庫備份。
+1. 依部署環境的維運政策決定是否先備份虛擬機或資料 volume，方式見第 6 節。
 2. 拉取新版程式碼或新版本映像檔：
    ```sh
    git pull
@@ -229,8 +201,9 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 ## 8. 驗證來源的注意事項
 
 - **Active Directory (AD)**：
-  - 強烈建議使用加密連線（`ldaps://` 連接埠 636 或啟用 StartTLS），避免組織密碼於網路明文傳輸。
-  - 若「允許登入的群組 (Base/Group DN)」留空，所有通過驗證的 AD 帳號皆可登入並登記未登記之 IP 紀錄。
+  - 必須使用 `ldaps://`（預設埠 636）或 `ldap://` 搭配 StartTLS。應用程式驗證主機名稱及憑證鏈；請將園區 CA 納入 app 容器信任庫。舊有明文 LDAP 設定須先改用加密連線。
+  - 升級舊版時可先用本機管理員登入，至「系統設定 → 驗證來源」儲存 LDAPS 網址或支援 StartTLS 的 LDAP 網址，再使用組織測試帳號驗證。既有查詢密碼留白即可沿用。
+  - 查詢帳號只需對搜尋 Base DN 有唯讀權限，並能讀取帳號、信箱、顯示名稱及 memberOf 屬性。限制群組時填寫完整 DN，採用目錄回傳的直接群組成員資格。留空則所有通過 AD 驗證的帳號皆可登入。
 - **RADIUS**：
   - 僅支援 **PAP** 驗證機制（因需於系統端取得使用者輸入的密碼向伺服器驗證）。
   - 請務必在 RADIUS 伺服器端將 Würzburg 主機／容器所屬的對外來源 IP 列入允許的 NAS Client 清單，並確認 Shared Secret 一致。
@@ -242,7 +215,9 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 
 ## 9. 郵件軟體的已知限制
 
-本系統寄發的通知信採用標準 `multipart/alternative`（HTML + 對等純文字），並採用最大相容性的表格版型與 inline CSS（600px 寬度）。受限於部分桌面郵件用戶端（特別是 **Microsoft Outlook 傳統桌面版**使用 Word 引擎渲染 HTML）之特性：
+本系統寄發的通知信採用標準 `multipart/alternative`（HTML + 對等純文字）、表格版型與 inline CSS。主要外框的 HTML 寬度屬性及 CSS 最大寬度設定為 900px，於 2026-11-16 依使用者要求由 600px 增加 50%，改善九欄明細擁擠的情況；保留 `width:100%`，但窄視窗與長文字仍可能換行，不保證所有欄位單行。
+
+Jeff 已確認可正常收到通知信；各郵件軟體版本的畫面結果未逐項提供。第 35 張另保存合成郵件與版面驗證證據。受限於部分桌面郵件用戶端（特別是 **Microsoft Outlook 傳統桌面版**使用 Word 引擎渲染 HTML）之特性：
 
 - 圓角按鈕與卡片邊框在 Outlook 中將呈現為直角，但不影響排版對齊、按鈕點擊與表格閱讀。
 - 所有主要動作連結於純文字區塊中皆會再完整顯示一次網址，確保極端環境下仍可複製使用。
@@ -251,5 +226,9 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 
 ## 10. 目前的限制
 
-- **SNMP 實機驗證狀態**：目前採集模組（IOS-XE 與 NX-OS）之行為與測試資料係依據 Cisco 原廠公開 MIB 規範與文件範例製作，**尚未經實體 Cisco 交換器實機環境確認**（待實機驗證完成並確認無誤後將移除本項聲明）。
+- **SNMP 驗收範圍**：Jeff 在測試環境確認兩個目標 Cisco 平台均可正常取得資料。型號、韌體版本、ARP 逾時與實體輪詢速度未隨此次回報提供。[實機驗收紀錄](task/mvp/36-real-device-verification.md)
 - **明確不支援的項目**：IPv6 位址追蹤、DHCP／DNS 伺服器整合、非 Cisco 廠牌交換器（如 Aruba / Juniper / Arista）、透過 CLI/SSH 抓取 ARP、任何外部 OUI 或 Whois 連線查詢、跨園區集中管理與內建備份功能。
+
+### 到期催認的投遞結果待核對
+
+到期催認在寄出前先保留各筆 IP 的催認輪次。SMTP 明確回覆失敗後，下次排程會重試該輪。寄送過程中服務中止，或信件已被接收但結果無法存入資料庫時，通知紀錄的「去重狀態」會顯示「投遞結果待核對」。請以收件地址、寄送時間與主旨向園區 SMTP 中繼站核對。寄送開始三分鐘後，可對每筆去重鍵選「已核對寄達」或「已核對未寄達，重新排程」。同信箱合併多筆時應逐筆核對。尚未確認的輪次會保留，避免自動重複寄信。

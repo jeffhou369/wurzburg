@@ -728,7 +728,7 @@ export interface paths {
       };
       requestBody: {
         content: {
-          'application/json': components['schemas']['VRFConfigCreateRequest'];
+          'application/json': components['schemas']['VRFConfigUpdateRequest'];
         };
       };
       responses: {
@@ -1042,6 +1042,72 @@ export interface paths {
       };
     };
     post?: never;
+    /** 刪除手動新增的網段，仍屬其他納管網段的位址保留登記 */
+    delete: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: {
+        content: {
+          'application/json': {
+            preview_token?: string;
+          };
+        };
+      };
+      responses: {
+        /** @description 網段與已確認的 IP 紀錄已刪除 */
+        204: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content?: never;
+        };
+        default: components['responses']['Error'];
+      };
+    };
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/subnets/{id}/delete/preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** 預覽刪除手動網段的影響 */
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          id: number;
+        };
+        cookie?: never;
+      };
+      requestBody?: never;
+      responses: {
+        /** @description 預覽結果 */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['DeletePreviewResponse'];
+          };
+        };
+        default: components['responses']['Error'];
+      };
+    };
     delete?: never;
     options?: never;
     head?: never;
@@ -1283,7 +1349,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/api/v1/subnets/{id}/exclusions/{exclusionId}': {
+  '/api/v1/subnets/{id}/exclusions/{exclusionId}/preview': {
     parameters: {
       query?: never;
       header?: never;
@@ -1292,6 +1358,78 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /** 預覽修改指定排除範圍將刪除的 IP 紀錄 */
+    post: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          id: number;
+          exclusionId: number;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['ExclusionRangeCreateRequest'];
+        };
+      };
+      responses: {
+        /** @description 預覽結果 */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['DeletePreviewResponse'];
+          };
+        };
+        default: components['responses']['Error'];
+      };
+    };
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/api/v1/subnets/{id}/exclusions/{exclusionId}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /** 修改指定網段內既有排除範圍 */
+    put: {
+      parameters: {
+        query?: never;
+        header?: never;
+        path: {
+          id: number;
+          exclusionId: number;
+        };
+        cookie?: never;
+      };
+      requestBody: {
+        content: {
+          'application/json': components['schemas']['ExclusionRangeCreateRequest'];
+        };
+      };
+      responses: {
+        /** @description 已修改 */
+        200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ExclusionRange'];
+          };
+        };
+        default: components['responses']['Error'];
+      };
+    };
     post?: never;
     /** 移除排除範圍 */
     delete: {
@@ -1904,7 +2042,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** 列出目前處於已通知去重狀態之紀錄 */
+    /** 列出已通知或投遞結果待核對的紀錄 */
     get: {
       parameters: {
         query?: {
@@ -1960,7 +2098,17 @@ export interface paths {
         };
         cookie?: never;
       };
-      requestBody?: never;
+      requestBody?: {
+        content: {
+          'application/json': {
+            /**
+             * @description 一般重設，或在投遞完成後核對 SMTP 紀錄並標記已寄達／安排重試。
+             * @enum {string}
+             */
+            action?: 'reset' | 'confirmed_sent' | 'retry';
+          };
+        };
+      };
       responses: {
         /** @description 已重設 */
         204: {
@@ -2552,6 +2700,11 @@ export interface components {
       last_login_at?: string | null;
     };
     DashboardSummary: {
+      switch_options?: {
+        /** Format: int64 */
+        id: number;
+        name: string;
+      }[];
       managed_total: number;
       online_count: number;
       offline_count: number;
@@ -2603,6 +2756,8 @@ export interface components {
       notes?: string;
       /** @description SNMPv3 使用者名稱（僅 SNMPv3 且已設定時回傳） */
       v3_username?: string;
+      v3_auth_protocol?: string;
+      v3_priv_protocol?: string;
       /** @description 若未設定額外 VRF 讀取設定，提示可能缺少 VRF 內位址 */
       has_v3_warning?: boolean;
       /** @description 是否已儲存 SNMPv3 驗證密碼（Secret 本身不回顯） */
@@ -2637,7 +2792,34 @@ export interface components {
       /** Format: password */
       v3_priv_pass?: string;
     };
-    SwitchUpdateRequest: components['schemas']['SwitchCreateRequest'];
+    SwitchUpdateRequest: {
+      name?: string;
+      mgmt_ip?: string;
+      /** @enum {string} */
+      platform?: 'ios-xe' | 'nx-os';
+      /** @enum {string} */
+      snmp_version?: 'v2c' | 'v3';
+      /** @default 161 */
+      snmp_port: number;
+      /** @default 3000 */
+      timeout_ms: number;
+      /** @default true */
+      enabled: boolean;
+      /** @default 核心 */
+      role_label: string;
+      notes?: string;
+      /** Format: password */
+      snmp_community?: string;
+      v3_username?: string;
+      /** @enum {string} */
+      v3_auth_protocol?: 'SHA' | 'SHA256' | 'MD5';
+      /** Format: password */
+      v3_auth_pass?: string;
+      /** @enum {string} */
+      v3_priv_protocol?: 'AES' | 'AES128' | 'DES';
+      /** Format: password */
+      v3_priv_pass?: string;
+    };
     VRFConfigCreateRequest: {
       vrf_name: string;
       snmp_context?: string;
@@ -2649,6 +2831,14 @@ export interface components {
     /** @description 該交換器異動後的全部 VRF 讀取設定 */
     VRFReadConfigList: {
       items: components['schemas']['VRFReadConfig'][];
+    };
+    VRFConfigUpdateRequest: {
+      vrf_name?: string;
+      snmp_context?: string;
+      /** Format: password */
+      snmp_community?: string;
+      /** @default true */
+      enabled: boolean;
     };
     TestReadResult: {
       success: boolean;
@@ -2935,6 +3125,7 @@ export interface components {
       /** @description 若更換來源將受影響的既有登記筆數 */
       affected_registered_count: number;
       ad_url: string;
+      /** @description 使用 ldap:// 必須啟用 StartTLS；ldaps:// 始終使用 TLS。 */
       ad_use_tls: boolean;
       ad_bind_dn: string;
       ad_has_bind_password: boolean;
@@ -2955,6 +3146,7 @@ export interface components {
       /** @enum {string} */
       active_source: 'ad' | 'radius';
       ad_url?: string;
+      /** @description 使用 ldap:// 必須啟用 StartTLS；ldaps:// 始終使用 TLS。 */
       ad_use_tls?: boolean;
       ad_bind_dn?: string;
       /** Format: password */

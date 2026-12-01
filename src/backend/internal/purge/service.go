@@ -59,7 +59,7 @@ func (s *Service) RunAutoPurge(ctx context.Context) (int, error) {
 	rows, err := tx.QueryContext(
 		ctx,
 		`SELECT id, ip_address FROM ip_records
-		 WHERE presence = 'offline' AND registration = 'unregistered' AND owner_user_id IS NULL AND last_seen_at <= ? ORDER BY id FOR UPDATE`,
+		 WHERE presence = 'offline' AND registration = 'unregistered' AND owner_user_id IS NULL AND offline_since < ? ORDER BY id FOR UPDATE`,
 		cutoff,
 	)
 	if err != nil {

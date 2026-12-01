@@ -33,6 +33,10 @@ Blocked by: 03, 05, 06
 - 前端 `oui-settings.component.ts`：掛載至設定頁插槽呈現快照狀態與上傳替換介面。
 - 已透過 MariaDB 整合測試驗證完整查詢、長前綴優先順序、上傳重算與稽核紀錄。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `settings.yaml` 的 OUI 查詢／匯入及 `oui_entries`、`oui_imports`。隨附檔 `internal/oui/oui-snapshot.csv` 有 17 筆前綴；保留管理員離線替換途徑，未收錄的前綴顯示未知。
+
 ## 邊界
 
 - 測試需要的 IP 紀錄用資料擺設工具準備，不依賴其他尚未完成的功能。

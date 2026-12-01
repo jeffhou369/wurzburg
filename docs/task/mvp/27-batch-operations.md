@@ -41,6 +41,10 @@ Blocked by: 15, 18
 - 後端 `internal/iprecords/handler.go`：所有登記動作皆支援 `ip_record_ids` 陣列與 `select_all_filtered: true` 全選篩選模式，逐筆驗證權限並回傳 `BatchActionResult`，稽核日誌皆標註 `"batch": true`。
 - 前端 `workbench.page.ts` & `workbench.page.spec.ts`：實作多選、全選篩選結果、批次動作列、釋放確認對話框、批次登記與批次改派抽屜，並以 ChromeHeadless 瀏覽器測試驗證多選批次重新確認。
 
+### 2026-12-01 第 33 張逐卡核對
+
+`BatchActionResult` 回傳各 IP 的成功與原因。第 43 張 C 處理批次登記授權與寫入原子性，G 處理全選範圍、確認及介面逐筆失敗結果；使用者信箱與擁有者帳號的角色維持 ADR 0012。
+
 ## 參考
 
 - 開發規格第 3.5 節（批次操作）

@@ -32,7 +32,7 @@ paths:
   notifications_states:
     get:
       tags: [Notifications]
-      summary: 列出目前處於已通知去重狀態之紀錄
+      summary: 列出已通知或投遞結果待核對的紀錄
       parameters:
         - $ref: './common.yaml#/components/parameters/PageParam'
         - $ref: './common.yaml#/components/parameters/PageSizeParam'
@@ -69,6 +69,16 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum: [reset, confirmed_sent, retry]
+                  description: 一般重設，或在投遞完成後核對 SMTP 紀錄並標記已寄達／安排重試。
       responses:
         '204':
           description: 已重設

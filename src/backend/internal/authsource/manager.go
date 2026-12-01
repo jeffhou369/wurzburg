@@ -2,13 +2,16 @@ package authsource
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-ldap/ldap/v3"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
 	"github.com/jeffhou369/wurzburg/backend/internal/interfaces"
@@ -20,6 +23,7 @@ type DynamicManager struct {
 	db       *sql.DB
 	settings *settings.Store
 	audit    *audit.Logger
+	ADRoots  *x509.CertPool // 留空時使用作業系統的信任根憑證
 }
 
 func NewDynamicManager(db *sql.DB, sett *settings.Store, aud *audit.Logger) *DynamicManager {
@@ -27,61 +31,29 @@ func NewDynamicManager(db *sql.DB, sett *settings.Store, aud *audit.Logger) *Dyn
 }
 
 func (m *DynamicManager) Authenticate(ctx context.Context, username, password string) (*interfaces.OrgUserInfo, error) {
-	source, _ := m.settings.Get(ctx, "active_auth_source")
-	switch source {
+	v, err := m.settings.ReadValues(ctx, "active_auth_source", "ad_url", "ad_use_tls", "ad_bind_dn",
+		"ad_bind_password", "ad_base_dn", "ad_allowed_group", "ad_user_attr", "ad_mail_attr", "ad_name_attr",
+		"radius_host", "radius_port", "radius_secret", "radius_timeout_ms")
+	if err != nil {
+		return nil, fmt.Errorf("%w: 無法讀取驗證來源設定", interfaces.ErrAuthUnavailable)
+	}
+	switch v["active_auth_source"] {
 	case "ad":
-		client, err := m.buildADClient(ctx)
-		if err != nil {
-			return nil, err
-		}
+		client := NewADClient(ADConfig{
+			URL: v["ad_url"], UseTLS: v["ad_use_tls"] != "false", RootCAs: m.ADRoots,
+			BindDN: v["ad_bind_dn"], BindPassword: v["ad_bind_password"], BaseDN: v["ad_base_dn"],
+			AllowedGroup: v["ad_allowed_group"], UserAttr: v["ad_user_attr"],
+			MailAttr: v["ad_mail_attr"], NameAttr: v["ad_name_attr"],
+		})
 		return client.Authenticate(ctx, username, password)
 	case "radius":
-		client, err := m.buildRADIUSClient(ctx)
-		if err != nil {
-			return nil, err
-		}
+		port, _ := strconv.Atoi(v["radius_port"])
+		timeout, _ := strconv.Atoi(v["radius_timeout_ms"])
+		client := NewRADIUSClient(RADIUSConfig{Host: v["radius_host"], Port: port, TimeoutMs: timeout, Secret: v["radius_secret"]})
 		return client.Authenticate(ctx, username, password)
 	default:
 		return nil, errors.New("園區尚未設定啟用之組織驗證來源")
 	}
-}
-
-func (m *DynamicManager) buildADClient(ctx context.Context) (*ADClient, error) {
-	adURL, _ := m.settings.Get(ctx, "ad_url")
-	useTLSStr, _ := m.settings.Get(ctx, "ad_use_tls")
-	bindDN, _ := m.settings.Get(ctx, "ad_bind_dn")
-	bindPass, _ := m.settings.GetSecret(ctx, "ad_bind_password")
-	baseDN, _ := m.settings.Get(ctx, "ad_base_dn")
-	allowedGroup, _ := m.settings.Get(ctx, "ad_allowed_group")
-	userAttr, _ := m.settings.Get(ctx, "ad_user_attr")
-	mailAttr, _ := m.settings.Get(ctx, "ad_mail_attr")
-	nameAttr, _ := m.settings.Get(ctx, "ad_name_attr")
-
-	return NewADClient(ADConfig{
-		URL:          adURL,
-		UseTLS:       useTLSStr != "false",
-		BindDN:       bindDN,
-		BindPassword: bindPass,
-		BaseDN:       baseDN,
-		AllowedGroup: allowedGroup,
-		UserAttr:     userAttr,
-		MailAttr:     mailAttr,
-		NameAttr:     nameAttr,
-	}), nil
-}
-
-func (m *DynamicManager) buildRADIUSClient(ctx context.Context) (*RADIUSClient, error) {
-	host, _ := m.settings.Get(ctx, "radius_host")
-	port := m.settings.GetInt(ctx, "radius_port", 1812)
-	secret, _ := m.settings.GetSecret(ctx, "radius_secret")
-	timeoutMs := m.settings.GetInt(ctx, "radius_timeout_ms", 5000)
-
-	return NewRADIUSClient(RADIUSConfig{
-		Host:      host,
-		Port:      port,
-		Secret:    secret,
-		TimeoutMs: timeoutMs,
-	}), nil
 }
 
 func (m *DynamicManager) RegisterRoutes(api chi.Router) {
@@ -167,43 +139,47 @@ func (m *DynamicManager) handleUpdateConfig(w http.ResponseWriter, r *http.Reque
 	}
 
 	ctx := r.Context()
-	_ = m.settings.Set(ctx, "active_auth_source", req.ActiveSource)
-
+	values := map[string]string{"active_auth_source": req.ActiveSource}
+	secrets := map[string]string{}
 	if req.ActiveSource == "ad" {
-		_ = m.settings.Set(ctx, "ad_url", req.ADURL)
-		useTLS := "true"
-		if req.ADUseTLS != nil && !*req.ADUseTLS {
-			useTLS = "false"
+		useTLS := req.ADUseTLS == nil || *req.ADUseTLS
+		if _, err := secureADURL(req.ADURL, useTLS); err != nil {
+			auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_ad_url", err.Error())
+			return
 		}
-		_ = m.settings.Set(ctx, "ad_use_tls", useTLS)
-		_ = m.settings.Set(ctx, "ad_bind_dn", req.ADBindDN)
-		_ = m.settings.Set(ctx, "ad_base_dn", req.ADBaseDN)
-		_ = m.settings.Set(ctx, "ad_allowed_group", req.ADAllowedGroup)
-		_ = m.settings.Set(ctx, "ad_user_attr", req.ADUserAttr)
-		_ = m.settings.Set(ctx, "ad_mail_attr", req.ADMailAttr)
-		_ = m.settings.Set(ctx, "ad_name_attr", req.ADNameAttr)
-		if req.ADBindPassword != "" {
-			if err := m.settings.SetSecret(ctx, "ad_bind_password", req.ADBindPassword); err != nil {
-				auth.WriteError(w, http.StatusInternalServerError, "secret_error", err.Error())
+		if req.ADAllowedGroup != "" {
+			if _, err := ldap.ParseDN(req.ADAllowedGroup); err != nil {
+				auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_group", "允許登入群組必須是有效的 DN")
 				return
 			}
+		}
+		values["ad_url"] = req.ADURL
+		values["ad_use_tls"] = "true"
+		values["ad_bind_dn"] = req.ADBindDN
+		values["ad_base_dn"] = req.ADBaseDN
+		values["ad_allowed_group"] = req.ADAllowedGroup
+		values["ad_user_attr"] = req.ADUserAttr
+		values["ad_mail_attr"] = req.ADMailAttr
+		values["ad_name_attr"] = req.ADNameAttr
+		if req.ADBindPassword != "" {
+			secrets["ad_bind_password"] = req.ADBindPassword
 		}
 	} else {
-		_ = m.settings.Set(ctx, "radius_host", req.RadiusHost)
+		values["radius_host"] = req.RadiusHost
 		if req.RadiusPort > 0 {
-			_ = m.settings.Set(ctx, "radius_port", fmt.Sprintf("%d", req.RadiusPort))
+			values["radius_port"] = strconv.Itoa(req.RadiusPort)
 		}
 		if req.RadiusTimeout > 0 {
-			_ = m.settings.Set(ctx, "radius_timeout_ms", fmt.Sprintf("%d", req.RadiusTimeout))
+			values["radius_timeout_ms"] = strconv.Itoa(req.RadiusTimeout)
 		}
 		if req.RadiusSecret != "" {
-			if err := m.settings.SetSecret(ctx, "radius_secret", req.RadiusSecret); err != nil {
-				auth.WriteError(w, http.StatusInternalServerError, "secret_error", err.Error())
-				return
-			}
+			secrets["radius_secret"] = req.RadiusSecret
 		}
 	}
-
+	if err := m.settings.SetManyWithSecrets(ctx, values, secrets); err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "settings_error", "驗證來源設定儲存失敗")
+		return
+	}
 	u := auth.UserFromContext(ctx)
 	if m.audit != nil && u != nil {
 		m.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "settings.auth_source_update", "settings", "auth_source",

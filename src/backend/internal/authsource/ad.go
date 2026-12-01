@@ -3,9 +3,10 @@ package authsource
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"net/url"
-	"strings"
 
 	"github.com/go-ldap/ldap/v3"
 	"github.com/jeffhou369/wurzburg/backend/internal/interfaces"
@@ -14,6 +15,7 @@ import (
 type ADConfig struct {
 	URL          string // ldaps://dc.example.com:636 or ldap://...
 	UseTLS       bool
+	RootCAs      *x509.CertPool
 	BindDN       string
 	BindPassword string
 	BaseDN       string
@@ -45,21 +47,17 @@ func (c *ADClient) Authenticate(ctx context.Context, username, password string) 
 		return nil, interfaces.ErrInvalidCredentials
 	}
 
-	u, err := url.Parse(c.cfg.URL)
+	u, err := secureADURL(c.cfg.URL, c.cfg.UseTLS)
 	if err != nil {
-		return nil, fmt.Errorf("無效的 AD 伺服器網址: %w", err)
+		return nil, fmt.Errorf("%w: %v", interfaces.ErrAuthUnavailable, err)
 	}
-
-	var conn *ldap.Conn
-	if strings.EqualFold(u.Scheme, "ldaps") {
-		conn, err = ldap.DialURL(c.cfg.URL, ldap.DialWithTLSConfig(&tls.Config{InsecureSkipVerify: false}))
-	} else {
-		conn, err = ldap.DialURL(c.cfg.URL)
-		if err == nil && c.cfg.UseTLS {
-			err = conn.StartTLS(&tls.Config{InsecureSkipVerify: false})
+	tlsConfig := &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12, RootCAs: c.cfg.RootCAs}
+	conn, err := ldap.DialURL(c.cfg.URL, ldap.DialWithTLSConfig(tlsConfig))
+	if err == nil && u.Scheme == "ldap" {
+		if err = conn.StartTLS(tlsConfig); err != nil {
+			_ = conn.Close()
 		}
 	}
-
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", interfaces.ErrAuthUnavailable, err)
 	}
@@ -98,15 +96,7 @@ func (c *ADClient) Authenticate(ctx context.Context, username, password string) 
 
 	// 3. 檢查群組限制
 	if c.cfg.AllowedGroup != "" {
-		inGroup := false
-		members := entry.GetAttributeValues("memberOf")
-		for _, g := range members {
-			if strings.EqualFold(g, c.cfg.AllowedGroup) || strings.Contains(strings.ToLower(g), strings.ToLower(c.cfg.AllowedGroup)) {
-				inGroup = true
-				break
-			}
-		}
-		if !inGroup {
+		if !memberOfGroup(entry.GetAttributeValues("memberOf"), c.cfg.AllowedGroup) {
 			return nil, interfaces.ErrGroupRestricted
 		}
 	}
@@ -127,4 +117,27 @@ func (c *ADClient) Authenticate(ctx context.Context, username, password string) 
 		Mail:        entry.GetAttributeValue(c.cfg.MailAttr),
 		AuthSource:  "ad",
 	}, nil
+}
+
+// secureADURL 在連線前確認會使用經驗證的 LDAPS 或 StartTLS。
+func secureADURL(raw string, startTLS bool) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "ldaps" && (u.Scheme != "ldap" || !startTLS)) {
+		return nil, errors.New("AD 連線必須使用 LDAPS 或啟用 StartTLS 的 LDAP 網址")
+	}
+	return u, nil
+}
+
+func memberOfGroup(groups []string, allowed string) bool {
+	want, err := ldap.ParseDN(allowed)
+	if err != nil || len(want.RDNs) == 0 {
+		return false
+	}
+	for _, raw := range groups {
+		dn, err := ldap.ParseDN(raw)
+		if err == nil && want.EqualFold(dn) {
+			return true
+		}
+	}
+	return false
 }

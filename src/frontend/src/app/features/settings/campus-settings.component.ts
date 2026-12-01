@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, computed, inject, signal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -148,6 +149,7 @@ type CampusSettings = components['schemas']['CampusSettings'];
   ],
 })
 export class CampusSettingsComponent implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
 
@@ -172,6 +174,7 @@ export class CampusSettingsComponent implements OnInit {
   ngOnInit(): void {
     this.http.get<CampusSettings>('/api/v1/settings/campus').subscribe({
       next: (res) => {
+        this.campusTime.zone.set(res.timezone);
         this.form = { campus_name: res.campus_name, timezone: res.timezone };
         this.publicBaseUrl.set(res.public_base_url ?? '');
         this.publicBaseUrlKnown = true;
@@ -201,6 +204,7 @@ export class CampusSettingsComponent implements OnInit {
       })
       .subscribe({
         next: (res) => {
+          this.campusTime.zone.set(res.timezone);
           this.form = { campus_name: res.campus_name, timezone: res.timezone };
           this.publicBaseUrl.set(res.public_base_url ?? '');
           this.publicBaseUrlKnown = true;

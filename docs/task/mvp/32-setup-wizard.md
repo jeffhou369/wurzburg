@@ -62,6 +62,10 @@ Blocked by: 09, 12, 19, 21, 22
   - `unfinished-checklist.component.ts`：於工作臺首頁列出未完成項目與其影響後果，並支援快速跳轉。
   - `setup-wizard.dialog.spec.ts`：以 ChromeHeadless 完整測試五步驟引導流程。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `settings.yaml` 的園區與精靈狀態、`internal/wizard/handler.go` 及設定儲存。第 43 張 H 驗收重開時補做先前略過的步驟、第五步恢復網段清單，以及儲存失敗時留在畫面。
+
 ## 邊界
 
 - 重複使用第 09、12、19、21、22 張的表單與 API，不複製它們的邏輯。

@@ -14,7 +14,7 @@
 
 ## 儲存庫現況與開發指令
 
-MVP 已具備 Go 後端、Angular 20 前端與 MariaDB Compose 部署，目前進行審查修復與驗收補強。既有 Go 整合測試、race detector 與 Angular 元件測試已通過，但元件測試不等於完整瀏覽器流程，採集器替身的效能亦不等於實體 SNMP 效能；不得只依工作項目的勾選宣稱全部驗收完成。實際測試範圍與待辦見 `docs/task/mvp/33-end-to-end-integration.md`；第 35、36 張仍需人類驗證。安裝與維運說明見 `README.md` 與 `docs/install.md`。
+MVP v0.1.0 已於 2026-12-01 由 Jeff 依人工測試核定。軟體測試結果與現場回報分別記錄於 docs/task/mvp/43-review-remediation.md；第 35、36 張已依 Jeff 的收信與雙平台採集確認結案。Beta 開發以核定的 MVP 為基準。安裝與維運說明見 README.md 及 docs/install.md。
 
 儲存庫目錄名稱含 `ü`，在 shell 指令中路徑要加引號；且使用 Docker Compose 時須以 `name: wurzburg` 或 `COMPOSE_PROJECT_NAME=wurzburg` 避免路徑非 ASCII 字元觸發 buildx gRPC 標頭錯誤。
 
@@ -108,7 +108,7 @@ Würzburg 是內部用的 IPv4 管理系統：定時以 SNMP 讀取 Cisco 交換
 - **前端：** Angular，元件自己寫，行為用 Angular CDK，不用 Angular Material 的外觀（ADR 0014）。API 型別由 OpenAPI 描述檔產生。
 - **倉庫配置：** `src/backend`、`src/frontend`、`infra/`。
 - **採集：** 每 3 分鐘，對每筆 VRF 讀取設定讀 ARP 表、介面位址表與介面名稱。採集模組對外只輸出這三樣，平台差異封在模組內。失敗重試一次，總嘗試次數固定為 2，以 VRF 讀取設定為單位。
-- **測試：** 外部系統全部用模擬器，不依賴實體交換器。SNMP 的測試資料來自原廠文件與公開範例，尚未經實機確認（開發規格第 12 節）。端到端情境（`src/backend/test/e2e_scenarios_test.go` 的 `TestE2EScenarios`）以正式環境的組裝（`internal/app`）啟動整套系統，經由真正的用戶端模組連到以 Testcontainers 啟動的模擬伺服器：snmpsim（SNMP）、OpenLDAP（AD 形狀的目錄）、Mailpit（SMTP）；所有狀態只由 API 操作與推進測試時鐘產生，情境程式不直接讀寫資料庫。
+- **測試：** 外部系統全部用模擬器，不依賴實體交換器。SNMP 的測試資料來自原廠文件與公開範例，其出處記在測試資料目錄。Jeff 已回報兩個目標平台可取得資料（開發規格第 12 節）。端到端情境（`src/backend/test/e2e_scenarios_test.go` 的 `TestE2EScenarios`）以正式環境的組裝（`internal/app`）啟動整套系統，經由真正的用戶端模組連到以 Testcontainers 啟動的模擬伺服器：snmpsim（SNMP）、OpenLDAP（AD 形狀的目錄）、Mailpit（SMTP）；所有狀態只由 API 操作與推進測試時鐘產生，情境程式不直接讀寫資料庫。
 
 實際採用的程式庫與版本，在動手前查最新文件後確定。
 
@@ -125,7 +125,7 @@ Würzburg 是內部用的 IPv4 管理系統：定時以 SNMP 讀取 Cisco 交換
 - **網段不靠猜。** 網段來自介面位址表或手動新增，絕不從主機位址假設遮罩（ADR 0011）。
 - **狀態不能只靠顏色表達。** 介面、HTML 郵件、純文字郵件、Excel 匯出都要有狀態文字。
 - **Secret** 儲存後不回顯，不出現在日誌、稽核紀錄、錯誤頁、URL 與郵件本文。後端整合測試會自動掃描 HTTP 回應、寄出的信、應用程式日誌與資料庫的所有文字欄位；測試要經由 `src/backend/test/contract_harness_test.go` 的 `apiRouter`、`newFakeMailer`、`connectTestDB` 取得路由器、郵件替身與資料庫連線，不經 API 寫入系統的 Secret 以 `useSecret` 登錄，Secret 樣本至少 8 個字元。
-- **郵件** 一律 `multipart/alternative`，純文字與 HTML 資訊對等；HTML 用表格版型與 inline CSS，寬約 600px，不用 JavaScript、外部字型或背景圖。信中的連結只通往需登入的頁面。使用者輸入的文字要先跳脫。
+- **郵件** 一律 `multipart/alternative`，純文字與 HTML 資訊對等；HTML 用表格版型與 inline CSS，主要外框寬度設定為 900px（2026-11-16 依使用者要求由 600px 增加 50%），保留 `width:100%`；窄視窗與長欄位仍可能換行。不用 JavaScript、外部字型或背景圖。信中的連結只通往需登入的頁面。使用者輸入的文字要先跳脫。
 - **通知去重** 成功寄出才標為已通知；裝置離線不解除已通知的狀態。
 - **故障隔離：** SMTP 或驗證來源中斷不得影響採集與 Web；一筆 VRF 讀取設定失敗不得影響其他的。
 - **因園區而異的值都是設定**（開發規格第 10 節），不要寫死。資料庫存 UTC，顯示與排程用園區的時區。
@@ -154,8 +154,8 @@ Würzburg 是內部用的 IPv4 管理系統：定時以 SNMP 讀取 Cisco 交換
 
 單一 context：根目錄的 `CONTEXT.md` 與 `docs/adr/`。見 `docs/agents/domain.md`。
 
-## 尚未定案
+## MVP 核定與 Beta 邊界
 
-- 開發規格是 v0.1 草稿，待 Jeff 審閱；標有 ※ 的條目是規格補上的細節，尚未逐項確認。
-- PRD 的 Q-10（備份的文件說明）與 Q-16（唯讀稽核角色）沒有討論過，暫依 PRD 的 SA 建議。
-- PRD 中的效能數字與里程碑日期是 SA 建議，不是實測值，也不是承諾。
+- 2026-12-01，Jeff 依人工測試核定 MVP 符合規格，通知收信與兩個目標平台的採集已結案。對外說明設備型號、韌體、各郵件客戶端呈現或效能時，依對應的實測紀錄填寫。
+- Q-10 由部署環境系統管理者按需備份虛擬機或 Docker volume；Q-16 唯讀稽核角色留到 Beta。
+- 效能驗收請分別標示採集器替身、資料庫與實機的量測範圍。
