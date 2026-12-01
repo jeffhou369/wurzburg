@@ -451,8 +451,18 @@ test('手動網段：修改排除與 CIDR，刪除後登記回到原納管網段
 
   // 擴大到已登記的 .53 先看真實預覽並取消，確保這筆登記仍在。
   await sheet.getByRole('button', { name: '修改排除範圍' }).click();
-  await sheet.getByLabel('起始 IP').fill('10.10.10.53');
-  await sheet.getByRole('button', { name: '儲存排除範圍' }).click();
+  const startIP = sheet.getByLabel('起始 IP');
+  await expect(startIP).toHaveValue('10.10.10.54');
+  await expect(sheet.getByLabel('結束 IP')).toHaveValue('10.10.10.55');
+  await startIP.fill('10.10.10.53');
+  const [expansion] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === 'POST'
+      && /\/subnets\/\d+\/exclusions\/\d+\/preview$/.test(response.url())),
+    sheet.getByRole('button', { name: '儲存排除範圍' }).click(),
+  ]);
+  expect(expansion.request().postDataJSON()).toMatchObject({ start_ip: '10.10.10.53', end_ip: '10.10.10.55' });
+  expect(expansion.status()).toBe(200);
+  expect(await expansion.json()).toMatchObject({ total_ip_records: 1, owned_ip_records: 1, requires_confirm: true });
   const confirm = page.getByRole('alertdialog');
   await expect(confirm.getByText(/將直接刪除 1 筆 IP 紀錄（其中 1 筆已有擁有者）/)).toBeVisible();
   await confirm.getByRole('button', { name: '取消' }).click();
