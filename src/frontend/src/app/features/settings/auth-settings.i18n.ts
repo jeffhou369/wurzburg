@@ -19,8 +19,7 @@ export const AUTH_SETTINGS_TEXT = {
   },
   ad: {
     url: '伺服器網址（建議 ldaps://）',
-    useTls: '啟用 TLS 加密連線（強烈建議生產環境保持勾選）',
-    plaintextWarning: '未加密的目錄綁定將以明文傳輸組織密碼，僅供受控實驗室使用。',
+    useTls: '以 LDAPS 或 StartTLS 加密連線並驗證伺服器憑證。',
     bindDn: '查詢帳號 Bind DN',
     bindPassword: (hasPassword: boolean) => `查詢密碼 ${hasPassword ? SECRET_KEPT_HINT : ''}`,
     baseDn: '搜尋起點 Base DN',

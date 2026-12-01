@@ -299,6 +299,17 @@ func (s *ScopeService) handleCreateSubnet(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			return fmt.Errorf("取得新網段 ID 失敗: %w", err)
 		}
+		row := scopeRow{id: id, cidr: canonicalCIDR, state: StateManaged}
+		impact, err := subnetImpact(r.Context(), tx, row, &row, true)
+		if err != nil {
+			return err
+		}
+		if err := s.moveRecords(r.Context(), tx, impact.moved); err != nil {
+			return err
+		}
+		if err := clearKnownPrefixes(r.Context(), tx, ipNet); err != nil {
+			return err
+		}
 		return s.auditTx(r.Context(), tx, r, "subnet.create_manual", "subnet", strconv.FormatInt(id, 10),
 			fmt.Sprintf("手動新增網段 %s", canonicalCIDR),
 			map[string]any{"subnet_id": id, "cidr": canonicalCIDR})

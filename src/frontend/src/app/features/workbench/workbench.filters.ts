@@ -8,7 +8,13 @@ import type { Params } from '@angular/router';
  * 新增或改名篩選時只需改這裡。參數名稱與後端 `docs/api/resources/ip_records.yaml` 一致。
  * 陣列順序即送出順序，維持穩定以利快取與測試比對。
  */
-export const TEXT_FILTER_KEYS = ['search', 'subnet_id', 'presence', 'registration'] as const;
+export const TEXT_FILTER_KEYS = [
+  'search',
+  'subnet_id',
+  'switch_id',
+  'presence',
+  'registration',
+] as const;
 export const FLAG_FILTER_KEYS = [
   'expiring_soon',
   'has_conflict',
@@ -30,6 +36,7 @@ export function defaultWorkbenchFilters(): WorkbenchFilters {
   return {
     search: '',
     subnet_id: '',
+    switch_id: '',
     presence: '',
     registration: '',
     expiring_soon: false,
@@ -82,7 +89,8 @@ export function filtersToHttpParams(filters: WorkbenchFilters, pageSize: number)
 export function filtersToBatchFilter(filters: WorkbenchFilters): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of TEXT_FILTER_KEYS) {
-    out[key] = key === 'subnet_id' ? Number(filters.subnet_id) || 0 : filters[key];
+    out[key] =
+      key === 'subnet_id' || key === 'switch_id' ? Number(filters[key]) || 0 : filters[key];
   }
   for (const key of FLAG_FILTER_KEYS) {
     out[key] = filters[key];

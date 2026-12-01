@@ -37,6 +37,22 @@ describe('SetupWizardDialogComponent', () => {
     httpTesting.expectOne('/api/v1/sync/status').flush(syncStatus(false));
   }
 
+  it('已完成的精靈重開從第一步開始，完成進度寫入失敗可重試', () => {
+    const fx = TestBed.createComponent(SetupWizardDialogComponent);
+    fx.detectChanges();
+    httpTesting.expectOne('/api/v1/settings/wizard').flush({ completed: true, current_step: 5 });
+    httpTesting
+      .expectOne('/api/v1/settings/campus')
+      .flush({ campus_name: '校區', timezone: 'Asia/Taipei' });
+    expect((fx.componentInstance as any).currentStep()).toBe(1);
+    fx.componentInstance.finishWizard();
+    httpTesting
+      .expectOne('/api/v1/settings/wizard')
+      .flush({}, { status: 503, statusText: 'Unavailable' });
+    expect(dialogCloseSpy).not.toHaveBeenCalled();
+    expect((fx.componentInstance as any).savingStep()).toBeFalse();
+  });
+
   it('應該完整走完 5 個設定精靈步驟，包含測試按鈕與完成精靈', () => {
     const fixture = TestBed.createComponent(SetupWizardDialogComponent);
     fixture.detectChanges();
@@ -139,6 +155,7 @@ describe('SetupWizardDialogComponent', () => {
     httpTesting
       .expectOne('/api/v1/settings/wizard')
       .flush({ completed: false, current_step: step, unfinished_items: [] });
+    if (step === 5) httpTesting.expectOne('/api/v1/subnets').flush({ pending_count: 0, items: [] });
     httpTesting
       .expectOne('/api/v1/settings/campus')
       .flush({ campus_name: 'Würzburg', timezone: 'Asia/Taipei', public_base_url: '' });

@@ -59,6 +59,8 @@ paths:
     $ref: './resources/subnets.yaml#/paths/subnets_collection'
   /api/v1/subnets/{id}:
     $ref: './resources/subnets.yaml#/paths/subnets_item'
+  /api/v1/subnets/{id}/delete/preview:
+    $ref: './resources/subnets.yaml#/paths/subnet_delete_preview'
   /api/v1/subnets/{id}/cidr/preview:
     $ref: './resources/subnets.yaml#/paths/subnet_cidr_preview'
   /api/v1/subnets/{id}/state/preview:
@@ -69,6 +71,8 @@ paths:
     $ref: './resources/subnets.yaml#/paths/exclusions_preview'
   /api/v1/subnets/{id}/exclusions:
     $ref: './resources/subnets.yaml#/paths/exclusions_collection'
+  /api/v1/subnets/{id}/exclusions/{exclusionId}/preview:
+    $ref: './resources/subnets.yaml#/paths/exclusions_edit_preview'
   /api/v1/subnets/{id}/exclusions/{exclusionId}:
     $ref: './resources/subnets.yaml#/paths/exclusions_item'
   /api/v1/subnets/undetermined:

@@ -48,6 +48,10 @@ Blocked by: 19
 - 於 `internal/notifications/service.go` 實作 `RunUnregisteredDigest` 與 `SchedulerTracker.Tick` 每小時整點排程；使用 `unreg|{ip}|{mac}` 作為去重鍵，僅於成功寄出後標記已通知，離線不解除，並於登記、刪除或管理員手動重設後解除。
 - 已透過 MariaDB 整合測試 `TestMailerAndNotificationsE2E/Ticket28_UnregisteredDigest` 驗證全套情境（包含超過 50 筆截斷註記、更換 MAC 再通知、離線上線與手動重設）。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `internal/dedupkey` 的未登記鍵、`notification_states` 與清單端點。彙整以目前在線且未登記的位址及寄送結果更新狀態；第 43 張 F／H 驗證共用傳輸與通知畫面。
+
 ## 邊界
 
 - 測試需要的 IP 紀錄與通知狀態用資料擺設工具準備，並用測試控制的時鐘觸發；不依賴採集與整併。

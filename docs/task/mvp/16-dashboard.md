@@ -32,6 +32,10 @@ Blocked by: 03, 05, 06
 - 前端 `workbench.page.ts`：於首頁上半部實作 6 張 KPI 卡片與頁首即時同步狀態標籤。
 - 已通過 MariaDB 整合測試及瀏覽器單元測試。
 
+### 2026-12-01 第 33 張逐卡核對
+
+`dashboard.yaml` 的統計與同步狀態由 `internal/dashboard/handler.go` 提供。第 43 張 D／H 處理停用交換器之舊失敗及園區時區；首頁接受第 33 張設計規模測試，實機時程歸第 36 張。
+
 ## 參考
 
 - PRD FR-36、FR-37、第 10.7.1 節

@@ -80,20 +80,22 @@ type vrfConfigResp struct {
 }
 
 type switchResp struct {
-	ID           int64           `json:"id"`
-	Name         string          `json:"name"`
-	MgmtIP       string          `json:"mgmt_ip"`
-	Platform     string          `json:"platform"`
-	SNMPVersion  string          `json:"snmp_version"`
-	SNMPPort     int             `json:"snmp_port"`
-	TimeoutMs    int             `json:"timeout_ms"`
-	Enabled      bool            `json:"enabled"`
-	RoleLabel    string          `json:"role_label"`
-	Notes        string          `json:"notes"`
-	V3Username   string          `json:"v3_username,omitempty"`
-	HasV3Warning bool            `json:"has_v3_warning"`
-	HasV3Creds   bool            `json:"has_v3_creds"`
-	VRFConfigs   []vrfConfigResp `json:"vrf_configs"`
+	ID             int64           `json:"id"`
+	Name           string          `json:"name"`
+	MgmtIP         string          `json:"mgmt_ip"`
+	Platform       string          `json:"platform"`
+	SNMPVersion    string          `json:"snmp_version"`
+	SNMPPort       int             `json:"snmp_port"`
+	TimeoutMs      int             `json:"timeout_ms"`
+	Enabled        bool            `json:"enabled"`
+	RoleLabel      string          `json:"role_label"`
+	Notes          string          `json:"notes"`
+	V3AuthProtocol string          `json:"v3_auth_protocol,omitempty"`
+	V3PrivProtocol string          `json:"v3_priv_protocol,omitempty"`
+	V3Username     string          `json:"v3_username,omitempty"`
+	HasV3Warning   bool            `json:"has_v3_warning"`
+	HasV3Creds     bool            `json:"has_v3_creds"`
+	VRFConfigs     []vrfConfigResp `json:"vrf_configs"`
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +128,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) querySwitches(ctx context.Context, filterID int64) ([]switchResp, error) {
-	query := `SELECT id, name, mgmt_ip, platform, snmp_version, snmp_port, timeout_ms, enabled, role_label, COALESCE(notes, ''), v3_username, COALESCE(v3_auth_pass_encrypted, '')
+	query := `SELECT id, name, mgmt_ip, platform, snmp_version, snmp_port, timeout_ms, enabled, role_label, COALESCE(notes, ''), v3_username,v3_auth_protocol,v3_priv_protocol, COALESCE(v3_auth_pass_encrypted, '')
 	          FROM switches`
 	var args []any
 	if filterID > 0 {
@@ -145,7 +147,7 @@ func (h *Handler) querySwitches(ctx context.Context, filterID int64) ([]switchRe
 	for rows.Next() {
 		var s switchResp
 		var v3PassEnc string
-		if err := rows.Scan(&s.ID, &s.Name, &s.MgmtIP, &s.Platform, &s.SNMPVersion, &s.SNMPPort, &s.TimeoutMs, &s.Enabled, &s.RoleLabel, &s.Notes, &s.V3Username, &v3PassEnc); err != nil {
+		if err := rows.Scan(&s.ID, &s.Name, &s.MgmtIP, &s.Platform, &s.SNMPVersion, &s.SNMPPort, &s.TimeoutMs, &s.Enabled, &s.RoleLabel, &s.Notes, &s.V3Username, &s.V3AuthProtocol, &s.V3PrivProtocol, &v3PassEnc); err != nil {
 			continue
 		}
 		s.HasV3Creds = v3PassEnc != ""
@@ -371,242 +373,6 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的交換器 ID")
-		return
-	}
-
-	var p switchPayload
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的請求格式")
-		return
-	}
-	if err := validateSwitchPayload(&p, false); err != nil {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
-		return
-	}
-
-	enabled := true
-	if p.Enabled != nil {
-		enabled = *p.Enabled
-	}
-
-	now := h.clock.Now()
-	_, err = h.db.ExecContext(
-		r.Context(),
-		`UPDATE switches SET name = ?, mgmt_ip = ?, platform = ?, snmp_version = ?, snmp_port = ?, timeout_ms = ?, enabled = ?, role_label = ?, notes = ?, updated_at = ?
-		 WHERE id = ?`,
-		p.Name, p.MgmtIP, p.Platform, p.SNMPVersion, p.SNMPPort, p.TimeoutMs, enabled, p.RoleLabel, p.Notes, now, id,
-	)
-	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新交換器失敗")
-		return
-	}
-
-	// 若未留空則更新憑證
-	if p.V3Username != "" {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE switches SET v3_username = ? WHERE id = ?`, p.V3Username, id)
-	}
-	if p.V3AuthPass != "" {
-		if enc, err := h.encryptSecret(p.V3AuthPass); err == nil {
-			_, _ = h.db.ExecContext(r.Context(), `UPDATE switches SET v3_auth_pass_encrypted = ? WHERE id = ?`, enc, id)
-		}
-	}
-	if p.V3PrivPass != "" {
-		if enc, err := h.encryptSecret(p.V3PrivPass); err == nil {
-			_, _ = h.db.ExecContext(r.Context(), `UPDATE switches SET v3_priv_pass_encrypted = ? WHERE id = ?`, enc, id)
-		}
-	}
-	if p.SNMPCommunity != "" {
-		if enc, err := h.encryptSecret(p.SNMPCommunity); err == nil {
-			_, _ = h.db.ExecContext(r.Context(), `UPDATE vrf_read_configs SET snmp_community_encrypted = ? WHERE switch_id = ? AND is_default = TRUE`, enc, id)
-		}
-	}
-
-	// 停用整台交換器時，立即移除其名下所有 ARP 觀測並重算受影響 IP 的離線狀態
-	if !enabled {
-		h.cleanupSightingsForSwitch(r.Context(), id)
-	}
-
-	u := auth.UserFromContext(r.Context())
-	if h.audit != nil && u != nil {
-		h.audit.Log(r.Context(), u.Username, u.Role, r.RemoteAddr, "switch.update", "switch", fmt.Sprintf("%d", id),
-			fmt.Sprintf("更新交換器 %s 設定 (enabled=%v)", p.Name, enabled), nil)
-	}
-
-	items, _ := h.querySwitches(r.Context(), id)
-	if len(items) == 0 {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器")
-		return
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(items[0])
-}
-
-func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的交換器 ID")
-		return
-	}
-
-	// 先記錄受影響的 IP 並刪除觀測
-	h.cleanupSightingsForSwitch(r.Context(), id)
-
-	res, err := h.db.ExecContext(r.Context(), `DELETE FROM switches WHERE id = ?`, id)
-	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "db_error", "刪除交換器失敗")
-		return
-	}
-	if aff, _ := res.RowsAffected(); aff == 0 {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器")
-		return
-	}
-
-	u := auth.UserFromContext(r.Context())
-	if h.audit != nil && u != nil {
-		h.audit.Log(r.Context(), u.Username, u.Role, r.RemoteAddr, "switch.delete", "switch", fmt.Sprintf("%d", id), "刪除交換器與其名下讀取設定", nil)
-	}
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) handleCreateVRF(w http.ResponseWriter, r *http.Request) {
-	swID, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的交換器 ID")
-		return
-	}
-
-	var req struct {
-		VRFName       string `json:"vrf_name"`
-		SNMPContext   string `json:"snmp_context"`
-		SNMPCommunity string `json:"snmp_community"`
-		Enabled       *bool  `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.VRFName == "" {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", "VRF 名稱不可為空")
-		return
-	}
-
-	var snmpVer string
-	if err := h.db.QueryRowContext(r.Context(), `SELECT snmp_version FROM switches WHERE id = ?`, swID).Scan(&snmpVer); err != nil {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器")
-		return
-	}
-
-	if snmpVer == "v3" && req.SNMPContext == "" {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", "SNMPv3 必須指定 Context 名稱")
-		return
-	}
-	if snmpVer == "v2c" && req.SNMPCommunity == "" {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", "SNMPv2c 必須為此 VRF 指定專屬 Community")
-		return
-	}
-
-	commEnc, err := h.encryptSecret(req.SNMPCommunity)
-	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "secret_error", err.Error())
-		return
-	}
-
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	now := h.clock.Now()
-	_, err = h.db.ExecContext(
-		r.Context(),
-		`INSERT INTO vrf_read_configs (switch_id, vrf_name, snmp_context, snmp_community_encrypted, is_default, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, FALSE, ?, ?, ?)`,
-		swID, req.VRFName, req.SNMPContext, commEnc, enabled, now, now,
-	)
-	if err != nil {
-		auth.WriteError(w, http.StatusConflict, "duplicate_vrf", "此交換器已存在同名之 VRF 讀取設定")
-		return
-	}
-
-	vrfs, _ := h.queryVRFs(r.Context(), swID)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": vrfs})
-}
-
-func (h *Handler) handleUpdateVRF(w http.ResponseWriter, r *http.Request) {
-	swID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	vrfID, err := strconv.ParseInt(chi.URLParam(r, "vrfId"), 10, 64)
-	if err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的 VRF 設定 ID")
-		return
-	}
-
-	var req struct {
-		VRFName       string `json:"vrf_name"`
-		SNMPContext   string `json:"snmp_context"`
-		SNMPCommunity string `json:"snmp_community"`
-		Enabled       *bool  `json:"enabled"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的請求格式")
-		return
-	}
-
-	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
-	}
-	now := h.clock.Now()
-
-	if req.VRFName != "" {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE vrf_read_configs SET vrf_name = ?, snmp_context = ?, enabled = ?, updated_at = ? WHERE id = ? AND switch_id = ?`,
-			req.VRFName, req.SNMPContext, enabled, now, vrfID, swID)
-	} else {
-		_, _ = h.db.ExecContext(r.Context(), `UPDATE vrf_read_configs SET snmp_context = ?, enabled = ?, updated_at = ? WHERE id = ? AND switch_id = ?`,
-			req.SNMPContext, enabled, now, vrfID, swID)
-	}
-
-	if req.SNMPCommunity != "" {
-		if enc, err := h.encryptSecret(req.SNMPCommunity); err == nil {
-			_, _ = h.db.ExecContext(r.Context(), `UPDATE vrf_read_configs SET snmp_community_encrypted = ? WHERE id = ? AND switch_id = ?`, enc, vrfID, swID)
-		}
-	}
-
-	// 停用此 VRF 讀取設定時，立即移除其觀測並重算受影響 IP 離線狀態
-	if !enabled {
-		h.cleanupSightingsForVRF(r.Context(), vrfID)
-	}
-
-	vrfs, _ := h.queryVRFs(r.Context(), swID)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]any{"items": vrfs})
-}
-
-func (h *Handler) handleDeleteVRF(w http.ResponseWriter, r *http.Request) {
-	swID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	vrfID, err := strconv.ParseInt(chi.URLParam(r, "vrfId"), 10, 64)
-	if err != nil {
-		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的 VRF ID")
-		return
-	}
-
-	var isDefault bool
-	err = h.db.QueryRowContext(r.Context(), `SELECT is_default FROM vrf_read_configs WHERE id = ? AND switch_id = ?`, vrfID, swID).Scan(&isDefault)
-	if errors.Is(err, sql.ErrNoRows) {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到 VRF 讀取設定")
-		return
-	}
-	if isDefault {
-		auth.WriteError(w, http.StatusConflict, "cannot_delete_default_vrf", "全域預設 VRF 讀取設定不可刪除")
-		return
-	}
-
-	h.cleanupSightingsForVRF(r.Context(), vrfID)
-	_, _ = h.db.ExecContext(r.Context(), `DELETE FROM vrf_read_configs WHERE id = ? AND switch_id = ?`, vrfID, swID)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
 	swID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	vrfID, err := strconv.ParseInt(chi.URLParam(r, "vrfId"), 10, 64)
@@ -685,50 +451,4 @@ func (h *Handler) buildVRFReadInput(ctx context.Context, swID, vrfID int64) (int
 		}
 	}
 	return in, nil
-}
-
-func (h *Handler) cleanupSightingsForSwitch(ctx context.Context, switchID int64) {
-	rows, err := h.db.QueryContext(ctx, `SELECT DISTINCT ip_record_id FROM arp_sightings WHERE switch_id = ?`, switchID)
-	if err != nil {
-		return
-	}
-	var affectedIPs []int64
-	for rows.Next() {
-		var ipID int64
-		if rows.Scan(&ipID) == nil {
-			affectedIPs = append(affectedIPs, ipID)
-		}
-	}
-	_ = rows.Close()
-
-	_, _ = h.db.ExecContext(ctx, `DELETE FROM arp_sightings WHERE switch_id = ?`, switchID)
-	h.recalculatePresenceForIPs(ctx, affectedIPs)
-}
-
-func (h *Handler) cleanupSightingsForVRF(ctx context.Context, vrfConfigID int64) {
-	rows, err := h.db.QueryContext(ctx, `SELECT DISTINCT ip_record_id FROM arp_sightings WHERE vrf_config_id = ?`, vrfConfigID)
-	if err != nil {
-		return
-	}
-	var affectedIPs []int64
-	for rows.Next() {
-		var ipID int64
-		if rows.Scan(&ipID) == nil {
-			affectedIPs = append(affectedIPs, ipID)
-		}
-	}
-	_ = rows.Close()
-
-	_, _ = h.db.ExecContext(ctx, `DELETE FROM arp_sightings WHERE vrf_config_id = ?`, vrfConfigID)
-	h.recalculatePresenceForIPs(ctx, affectedIPs)
-}
-
-func (h *Handler) recalculatePresenceForIPs(ctx context.Context, ipIDs []int64) {
-	for _, ipID := range ipIDs {
-		var remaining int
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM arp_sightings WHERE ip_record_id = ?`, ipID).Scan(&remaining)
-		if remaining == 0 {
-			_, _ = h.db.ExecContext(ctx, `UPDATE ip_records SET presence = 'offline', updated_at = ? WHERE id = ?`, h.clock.Now(), ipID)
-		}
-	}
 }

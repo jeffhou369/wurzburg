@@ -318,6 +318,7 @@ components:
           type: string
         ad_use_tls:
           type: boolean
+          description: 使用 ldap:// 必須啟用 StartTLS；ldaps:// 始終使用 TLS。
         ad_bind_dn:
           type: string
         ad_has_bind_password:
@@ -355,6 +356,7 @@ components:
           type: string
         ad_use_tls:
           type: boolean
+          description: 使用 ldap:// 必須啟用 StartTLS；ldaps:// 始終使用 TLS。
         ad_bind_dn:
           type: string
         ad_bind_password:

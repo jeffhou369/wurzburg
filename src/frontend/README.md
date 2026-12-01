@@ -1,59 +1,15 @@
-# Frontend
+# Würzburg 前端
 
-This project was generated using [Angular CLI](https://github.com/angular/angular-cli) version 20.3.42.
+Angular 20 前端以繁體中文提供 IP 工作臺、登記、網段、交換器、衝突與管理設定。正式部署由 Go 後端提供建置完成的靜態檔案。
 
-## Development server
+在本目錄執行下列指令驗證前端；元件測試需要 Chrome 或 Chromium。
 
-To start a local development server, run:
-
-```bash
-ng serve
+```sh
+npm ci
+npm run lint
+npm run format:check
+npm run build
+npm test
 ```
 
-Once the server is running, open your browser and navigate to `http://localhost:4200/`. The application will automatically reload whenever you modify any of the source files.
-
-## Code scaffolding
-
-Angular CLI includes powerful code scaffolding tools. To generate a new component, run:
-
-```bash
-ng generate component component-name
-```
-
-For a complete list of available schematics (such as `components`, `directives`, or `pipes`), run:
-
-```bash
-ng generate --help
-```
-
-## Building
-
-To build the project run:
-
-```bash
-ng build
-```
-
-This will compile your project and store the build artifacts in the `dist/` directory. By default, the production build optimizes your application for performance and speed.
-
-## Running unit tests
-
-To execute unit tests with the [Karma](https://karma-runner.github.io) test runner, use the following command:
-
-```bash
-ng test
-```
-
-## Running end-to-end tests
-
-For end-to-end (e2e) testing, run:
-
-```bash
-ng e2e
-```
-
-Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
-
-## Additional Resources
-
-For more information on using the Angular CLI, including detailed command references, visit the [Angular CLI Overview and Command Reference](https://angular.dev/tools/cli) page.
+修改 API 契約後，執行 `npm run generate:api` 並使用專案的 Prettier 排版產生的型別。整套瀏覽器流程由儲存庫根目錄的 `test/browser/run.sh` 啟動。[瀏覽器測試](../../test/browser/README.md) · [MVP 驗收紀錄](../../docs/task/mvp/43-review-remediation.md)

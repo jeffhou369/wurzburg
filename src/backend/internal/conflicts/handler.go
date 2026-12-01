@@ -69,7 +69,7 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 	                 c.first_detected_at, c.last_detected_at
 	          FROM ip_conflicts c
 	          JOIN ip_records r ON c.ip_record_id = r.id
-	          LEFT JOIN users u ON r.owner_user_id = u.id` + where + ` ORDER BY CASE c.status WHEN 'open' THEN 1 WHEN 'in_progress' THEN 2 ELSE 3 END, c.last_detected_at DESC LIMIT ? OFFSET ?`
+	          LEFT JOIN users u ON r.owner_user_id = u.id` + where + ` ORDER BY CASE c.status WHEN 'open' THEN 1 WHEN 'in_progress' THEN 2 ELSE 3 END, c.last_detected_at DESC, c.id DESC LIMIT ? OFFSET ?`
 	args = append(args, pageSize, offset)
 
 	rows, err := h.db.QueryContext(r.Context(), query, args...)
@@ -168,10 +168,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request) {
 	sources := make([]map[string]any, 0)
 	sRows, err := h.db.QueryContext(
 		r.Context(),
-		`SELECT s.mac_address, COALESCE(sw.name, ''), s.vrf_name, s.if_name, s.created_at, s.last_seen_at
-		 FROM arp_sightings s LEFT JOIN switches sw ON s.switch_id = sw.id
-		 WHERE s.ip_record_id = ?`,
-		ipRecID,
+		`SELECT mac_address,switch_name,vrf_name,if_name,first_seen_at,last_seen_at FROM conflict_sources WHERE conflict_id=? ORDER BY mac_address,switch_name,vrf_name,if_name`, id,
 	)
 	if err == nil {
 		defer func() { _ = sRows.Close() }()

@@ -233,7 +233,7 @@ func (s *Scheduler) runStarted(ctx context.Context) (cycleErr error) {
 // pollOneWithRetry 讀取單一 VRF 設定，失敗時立即重試一次（總嘗試次數固定為 2）。
 func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFReadInput) (*interfaces.PollOutput, bool) {
 	startedAt := s.clock.Now()
-	_, _ = s.db.ExecContext(ctx, `UPDATE vrf_read_configs SET last_status = 'running', last_poll_at = ? WHERE id = ?`, startedAt, input.VRFConfigID)
+	_, _ = s.db.ExecContext(ctx, `UPDATE vrf_read_configs SET last_status = 'running', last_poll_at = ? WHERE id = ? AND config_revision = ?`, startedAt, input.VRFConfigID, input.ConfigRevision)
 
 	var out *interfaces.PollOutput
 	var err error
@@ -257,10 +257,12 @@ func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFRe
 		)
 		_, _ = s.db.ExecContext(
 			ctx,
-			`UPDATE vrf_read_configs SET last_status = 'success', last_poll_at = ?, last_success_at = ?, last_error_class = '', last_error_summary = '', last_learned_count = ? WHERE id = ?`,
-			finishedAt, finishedAt, learned, input.VRFConfigID,
+			`UPDATE vrf_read_configs SET last_status = 'success', last_poll_at = ?, last_success_at = ?, last_error_class = '', last_error_summary = '', last_learned_count = ? WHERE id = ? AND config_revision = ?`,
+			finishedAt, finishedAt, learned, input.VRFConfigID, input.ConfigRevision,
 		)
-		return out, true
+		result := *out
+		result.ConfigRevision = input.ConfigRevision
+		return &result, true
 	}
 
 	errClass := "unknown"
@@ -281,9 +283,10 @@ func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFRe
 	)
 	_, _ = s.db.ExecContext(
 		ctx,
-		`UPDATE vrf_read_configs SET last_status = 'failed', last_poll_at = ?, last_error_class = ?, last_error_summary = ? WHERE id = ?`,
-		finishedAt, errClass, errMsg, input.VRFConfigID,
+		`UPDATE vrf_read_configs SET last_status = 'failed', last_poll_at = ?, last_error_class = ?, last_error_summary = ? WHERE id = ? AND config_revision = ?`,
+		finishedAt, errClass, errMsg, input.VRFConfigID, input.ConfigRevision,
 	)
+	slog.WarnContext(ctx, "VRF 採集失敗", "switch_id", input.SwitchID, "vrf_config_id", input.VRFConfigID, "error_class", errClass, "retried", retried)
 	return nil, false
 }
 
@@ -310,7 +313,7 @@ func (s *Scheduler) CleanupOldPollRuns(ctx context.Context) (int64, error) {
 func (s *Scheduler) loadEnabledBatches(ctx context.Context) ([]switchBatch, error) {
 	rows, err := s.db.QueryContext(
 		ctx,
-		`SELECT s.id, v.id, s.mgmt_ip, s.platform, s.snmp_version, s.snmp_port, s.timeout_ms,
+		`SELECT v.config_revision, s.id, v.id, s.mgmt_ip, s.platform, s.snmp_version, s.snmp_port, s.timeout_ms,
 		        v.vrf_name, v.snmp_context, COALESCE(v.snmp_community_encrypted, ''),
 		        s.v3_username, s.v3_auth_protocol, COALESCE(s.v3_auth_pass_encrypted, ''),
 		        s.v3_priv_protocol, COALESCE(s.v3_priv_pass_encrypted, '')
@@ -331,7 +334,7 @@ func (s *Scheduler) loadEnabledBatches(ctx context.Context) ([]switchBatch, erro
 		var in interfaces.VRFReadInput
 		var commEnc, authPassEnc, privPassEnc string
 		if err := rows.Scan(
-			&in.SwitchID, &in.VRFConfigID, &in.MgmtIP, &in.Platform, &in.SNMPVersion, &in.SNMPPort, &in.TimeoutMs,
+			&in.ConfigRevision, &in.SwitchID, &in.VRFConfigID, &in.MgmtIP, &in.Platform, &in.SNMPVersion, &in.SNMPPort, &in.TimeoutMs,
 			&in.VRFName, &in.SNMPContext, &commEnc,
 			&in.V3Username, &in.V3AuthProto, &authPassEnc, &in.V3PrivProto, &privPassEnc,
 		); err != nil {

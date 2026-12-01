@@ -49,9 +49,35 @@ func (h *Handler) handleGetStats(w http.ResponseWriter, r *http.Request) {
 		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ip_conflicts WHERE status = 'open'`).Scan(&openConflicts)
 	}
 
+	type switchOption struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	options := []switchOption{}
 	var switchesCount int
 	if h.db != nil {
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM switches WHERE enabled = TRUE`).Scan(&switchesCount)
+		rows, err := h.db.QueryContext(ctx, `SELECT id, name, enabled FROM switches ORDER BY name, id`)
+		if err != nil {
+			auth.WriteError(w, 500, "db_error", "讀取交換器清單失敗")
+			return
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var opt switchOption
+			var enabled bool
+			if err := rows.Scan(&opt.ID, &opt.Name, &enabled); err != nil {
+				auth.WriteError(w, 500, "db_error", "讀取交換器資料失敗")
+				return
+			}
+			options = append(options, opt)
+			if enabled {
+				switchesCount++
+			}
+		}
+		if rows.Err() != nil {
+			auth.WriteError(w, 500, "db_error", "讀取交換器資料失敗")
+			return
+		}
 	}
 
 	var inProg, incomplete bool
@@ -63,7 +89,7 @@ func (h *Handler) handleGetStats(w http.ResponseWriter, r *http.Request) {
 
 	var failedVrfCount int
 	if h.db != nil {
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vrf_read_configs WHERE enabled = TRUE AND last_status = 'failed'`).Scan(&failedVrfCount)
+		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM vrf_read_configs v JOIN switches s ON s.id=v.switch_id WHERE s.enabled=TRUE AND v.enabled = TRUE AND last_status = 'failed'`).Scan(&failedVrfCount)
 	}
 	// 單一 VRF 讀取失敗不會讓整輪回傳錯誤，但仍不能顯示為讀取成功。
 	if failedVrfCount > 0 {
@@ -72,6 +98,7 @@ func (h *Handler) handleGetStats(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
+		"switch_options":            options,
 		"managed_total":             managedTotal,
 		"online_count":              onlineCount,
 		"offline_count":             offlineCount,

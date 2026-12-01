@@ -133,7 +133,12 @@ describe('WorkbenchPage 待重新確認（pending_confirmation）與郵件連結
   });
 
   it('匯出 Excel 應帶入 pending_confirmation 以匯出相同範圍', () => {
-    const { component } = setup({ owner_me: 'true', pending_confirmation: 'true' });
+    const { component, httpTesting } = setup({ owner_me: 'true', pending_confirmation: 'true' });
+    recordRequests(httpTesting)[0].flush({
+      items: [],
+      pagination: { page: 1, total_items: 0, total_pages: 0, page_size: 50 },
+    });
+    component.filters.owner_me = false;
     const openSpy = spyOn(window, 'open').and.returnValue(null);
     component.exportExcel();
     const url = openSpy.calls.mostRecent().args[0] as string;
@@ -141,9 +146,49 @@ describe('WorkbenchPage 待重新確認（pending_confirmation）與郵件連結
     expect(url).toContain('owner_me=true');
   });
 
+  it('使用者已關閉詳情時，晚到的重新載入結果不會再開啟 Sheet', () => {
+    const { component, httpTesting } = setup({});
+    component.openDetail(7);
+    const request = httpTesting.expectOne('/api/v1/ip-records/7');
+    component.closeDetail();
+    request.flush({ id: 7, owner_mail: 'fixture@example.test' });
+    expect(component.selectedDetail()).toBeNull();
+  });
+
+  it('晚到的清單回應不改畫面；逐筆略過原因保留在畫面', () => {
+    const { component, fixture, httpTesting } = setup({ search: 'alpha', switch_id: '3' });
+    const earlier = recordRequests(httpTesting)[0];
+    component.loadRecords();
+    const later = recordRequests(httpTesting)[0];
+    const pagination = { page: 1, page_size: 50, total_items: 1, total_pages: 1 };
+    later.flush({ items: [MOCK_IP_RECORDS[0]], pagination });
+    earlier.flush({ items: [], pagination: { ...pagination, total_items: 0 } });
+    expect(component.items().length).toBe(1);
+    component.selectFilteredResults();
+    component.filters.search = '';
+    component.executeBatch('confirm');
+    const req = httpTesting.expectOne('/api/v1/ip-records/actions/confirm');
+    expect(req.request.body.filter.search).toBe('alpha');
+    expect(req.request.body.filter.switch_id).toBe(3);
+    req.flush({
+      succeeded_count: 0,
+      skipped_count: 1,
+      results: [
+        { ip_record_id: 1, ip_address: '192.0.2.1', success: false, reason: '擁有者已變更' },
+      ],
+    });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('擁有者已變更');
+  });
+
   it('勾選「全部符合篩選」的批次操作應把 pending_confirmation 一併送出', () => {
     const { component, httpTesting } = setup({ owner_me: 'true', pending_confirmation: 'true' });
-    component.selectAllFiltered.set(true);
+    recordRequests(httpTesting)[0].flush({
+      items: MOCK_IP_RECORDS,
+      pagination: { page: 1, total_items: MOCK_IP_RECORDS.length, total_pages: 1, page_size: 50 },
+    });
+    component.filters.pending_confirmation = false;
+    component.selectFilteredResults();
     component.executeBatch('confirm');
     const req = httpTesting.expectOne('/api/v1/ip-records/actions/confirm');
     expect(req.request.body.select_all_filtered).toBeTrue();

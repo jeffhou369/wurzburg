@@ -63,6 +63,10 @@ Blocked by: 03, 05, 06
   - `login.page.spec.ts`：ChromeHeadless 瀏覽器整合測試。
 - 全部後端 MariaDB 整合測試與前端測試皆已通過。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `auth.yaml`、`admins.yaml` 與 `users.requires_password_change` 遷移。兩個登入入口及本機管理員管理均有路由；停用的鎖定保護、已驗證來源的帳號歸屬和管理員操作介面列第 43 張 C。原紀錄中的 ChromeHeadless 屬 Angular 元件測試，真實後端登入流程見第 42 張。
+
 ## 參考
 
 - 開發規格第 5 節、第 7 節（第一個系統管理員）

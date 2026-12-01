@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { LucideChevronDown, LucideChevronUp } from '@lucide/angular';
@@ -194,6 +195,7 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
   ],
 })
 export class AuditPage implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   protected readonly text = AUDIT_TEXT;
   protected readonly pager = SHELL_TEXT.pagination;
@@ -238,7 +240,7 @@ export class AuditPage implements OnInit {
   }
 
   formatTime(iso: string): string {
-    return new Date(iso).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+    return this.campusTime.format(iso);
   }
 
   formatJson(obj: unknown): string {

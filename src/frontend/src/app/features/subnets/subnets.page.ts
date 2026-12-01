@@ -1,4 +1,5 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
+import { Observable } from 'rxjs';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { Dialog } from '@angular/cdk/dialog';
@@ -77,7 +78,13 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
         @for (s of subnets(); track s.id) {
           <article class="card subnet-card" (click)="openDetail(s.id)">
             <div class="subnet-top">
-              <span class="font-mono subnet-cidr">{{ s.cidr }}</span>
+              <button
+                type="button"
+                class="btn btn-ghost font-mono subnet-cidr"
+                (click)="$event.stopPropagation(); openDetail(s.id)"
+              >
+                {{ s.cidr }}
+              </button>
               @switch (s.state) {
                 @case ('pending') {
                   <span class="status-pill status-unregistered"
@@ -156,13 +163,47 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
         <div class="detail-stack">
           @if (auth.isAdmin()) {
             <div class="detail-block">
+              <form class="form-stack" (ngSubmit)="saveCidr(d)">
+                <label for="editCidr">{{ text.detail.editCidr }}</label>
+                <input
+                  id="editCidr"
+                  class="form-input font-mono"
+                  name="cidr"
+                  [(ngModel)]="cidrForm.cidr"
+                  required
+                />
+                <label for="editDescription">{{ text.manual.description }}</label>
+                <input
+                  id="editDescription"
+                  class="form-input"
+                  name="description"
+                  [(ngModel)]="cidrForm.description"
+                />
+                <div class="state-actions">
+                  <button type="submit" class="btn btn-secondary btn-sm" [disabled]="busy()">
+                    {{ text.detail.saveCidr }}
+                  </button>
+                  @if (!d.is_discovered) {
+                    <button
+                      type="button"
+                      class="btn btn-danger-soft btn-sm"
+                      [disabled]="busy()"
+                      (click)="deleteManual(d)"
+                    >
+                      {{ text.detail.removeManual }}
+                    </button>
+                  }
+                </div>
+              </form>
+            </div>
+            <div class="detail-block">
               <h3>{{ text.detail.stateHeading }}</h3>
               <div class="state-actions">
                 <button
                   type="button"
                   class="btn btn-primary btn-sm"
                   (click)="changeState(d, 'managed')"
-                  [disabled]="d.state === 'managed'"
+                  [disabled]="d.state === 'managed' || busy()"
                 >
                   {{ text.detail.setManaged }}
                 </button>
@@ -175,6 +216,7 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                   type="button"
                   class="btn btn-danger-soft btn-sm"
                   (click)="changeState(d, 'unmanaged')"
+                  [disabled]="busy()"
                 >
                   {{ text.detail.setUnmanaged }}
                 </button>
@@ -188,7 +230,7 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
               <p class="muted-text">{{ text.detail.noGateways }}</p>
             } @else {
               <ul class="gw-list">
-                @for (g of d.gateways; track g.ip_address) {
+                @for (g of d.gateways; track $index) {
                   <li>
                     <span class="font-mono">{{ g.ip_address }}</span>
                     <span class="muted-text"
@@ -206,11 +248,23 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
               <div class="excl-row">
                 <div>
                   <span class="font-mono">{{ ex.start_ip }} – {{ ex.end_ip }}</span>
-                  <span class="excl-tag">{{ ex.reason }}</span>
+                  <span class="excl-tag">{{ text.detail.exclusionReasons[ex.reason] }}</span>
+                  <span>{{ ex.comment }}</span>
                 </div>
                 @if (auth.isAdmin()) {
+                  @if (d.state === 'managed') {
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      [disabled]="busy()"
+                      (click)="editExclusion(ex)"
+                    >
+                      {{ text.detail.editExclusion }}
+                    </button>
+                  }
                   <button
                     type="button"
+                    [disabled]="busy()"
                     class="btn btn-ghost btn-sm"
                     (click)="removeExclusion(d.id, ex.id)"
                     [attr.aria-label]="text.detail.removeExclusion"
@@ -220,11 +274,12 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                 }
               </div>
             }
-            @if (auth.isAdmin()) {
+            @if (auth.isAdmin() && d.state === 'managed') {
               <form class="excl-form" (ngSubmit)="addExclusion(d.id)">
                 <input
                   type="text"
                   class="form-input font-mono"
+                  [attr.aria-label]="text.detail.exclusionStart"
                   [placeholder]="text.detail.exclusionStart"
                   [(ngModel)]="newExcl.start_ip"
                   name="startIp"
@@ -233,18 +288,40 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                 <input
                   type="text"
                   class="form-input font-mono"
+                  [attr.aria-label]="text.detail.exclusionEnd"
                   [placeholder]="text.detail.exclusionEnd"
                   [(ngModel)]="newExcl.end_ip"
                   name="endIp"
                   required
                 />
-                <select class="form-select" [(ngModel)]="newExcl.reason" name="exclReason">
+                <select
+                  class="form-select"
+                  [attr.aria-label]="text.detail.exclusionReason"
+                  [(ngModel)]="newExcl.reason"
+                  name="exclReason"
+                >
                   <option value="dhcp">{{ text.detail.exclusionReasons.dhcp }}</option>
                   <option value="wireless">{{ text.detail.exclusionReasons.wireless }}</option>
                   <option value="other">{{ text.detail.exclusionReasons.other }}</option>
                 </select>
-                <button type="submit" class="btn btn-secondary btn-sm">
-                  {{ text.detail.addExclusion }}
+                <input
+                  name="exclusionComment"
+                  class="form-input"
+                  [(ngModel)]="newExcl.comment"
+                  [attr.aria-label]="text.detail.exclusionComment"
+                  [placeholder]="text.detail.exclusionComment"
+                />
+                @if (editingExclusionId) {
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    (click)="resetExclusionForm()"
+                  >
+                    {{ text.actions.cancel }}
+                  </button>
+                }
+                <button type="submit" class="btn btn-secondary btn-sm" [disabled]="busy()">
+                  {{ editingExclusionId ? text.detail.saveExclusion : text.detail.addExclusion }}
                 </button>
               </form>
             }
@@ -431,6 +508,8 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
       }
       .excl-row {
         display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
         justify-content: space-between;
         align-items: center;
         padding: 8px 0;
@@ -445,7 +524,7 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
       }
       .excl-form {
         display: grid;
-        grid-template-columns: 1fr 1fr auto auto;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
         gap: 8px;
         margin-top: 12px;
       }
@@ -486,7 +565,11 @@ export class SubnetsPage implements OnInit {
   protected readonly addModalOpen = signal(false);
 
   protected unmanageReason = 'dhcp';
-  protected newExcl = { start_ip: '', end_ip: '', reason: 'dhcp' };
+  protected newExcl = { start_ip: '', end_ip: '', reason: 'dhcp', comment: '' };
+  protected editingExclusionId: number | null = null;
+  protected cidrForm = { cidr: '', description: '' };
+  protected readonly busy = signal(false);
+  private readonly options = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
   protected manualForm = { cidr: '', description: '' };
 
   ngOnInit(): void {
@@ -519,7 +602,11 @@ export class SubnetsPage implements OnInit {
 
   openDetail(id: number): void {
     this.http.get<SubnetDetail>(`/api/v1/subnets/${id}`).subscribe({
-      next: (res) => this.selectedDetail.set(res),
+      next: (res) => {
+        this.selectedDetail.set(res);
+        this.cidrForm = { cidr: res.cidr, description: res.description ?? '' };
+        this.resetExclusionForm();
+      },
       error: () => {},
     });
   }
@@ -534,6 +621,7 @@ export class SubnetsPage implements OnInit {
           this.addModalOpen.set(false);
           this.manualForm = { cidr: '', description: '' };
           this.loadSubnets();
+          this.loadUndetermined();
           this.toast.show(this.text.toast.created, 'success');
         },
         error: (err) =>
@@ -541,132 +629,148 @@ export class SubnetsPage implements OnInit {
       });
   }
 
-  changeState(subnet: SubnetDetail, targetState: 'managed' | 'unmanaged'): void {
-    if (targetState === 'managed') {
-      this.http
-        .put<SubnetDetail>(
-          `/api/v1/subnets/${subnet.id}/state`,
-          { state: 'managed' },
-          { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
-        )
-        .subscribe({
-          next: (res) => {
-            this.selectedDetail.set(res);
-            this.loadSubnets();
-            this.toast.show(this.text.toast.setManaged, 'success');
-          },
-        });
-      return;
-    }
-
-    this.http
-      .post<DeletePreviewResponse>(
-        `/api/v1/subnets/${subnet.id}/state/preview`,
-        { state: 'unmanaged' },
-        { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
-      )
-      .subscribe({
-        next: (prev) => {
-          const execute = (token?: string) => {
-            this.http
-              .put<SubnetDetail>(
-                `/api/v1/subnets/${subnet.id}/state`,
-                { state: 'unmanaged', exclude_reason: this.unmanageReason, preview_token: token },
-                { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
-              )
-              .subscribe({
-                next: (res) => {
-                  this.selectedDetail.set(res);
-                  this.loadSubnets();
-                  this.toast.show(this.text.toast.setUnmanaged, 'info');
-                },
-                error: (err) =>
-                  this.toast.show(this.text.toast.changeFailed, 'danger', err?.error?.message),
-              });
-          };
-
-          if (prev.requires_confirm) {
-            const ref = this.dialog.open<boolean>(ConfirmDialogComponent, {
-              data: {
-                title: this.text.unmanageDialog.title,
-                message: this.text.unmanageDialog.message(
-                  prev.total_ip_records,
-                  prev.owned_ip_records,
-                ),
-                confirmLabel: this.text.unmanageDialog.confirm,
-                danger: true,
-              },
-              role: 'alertdialog',
-              ariaLabel: this.text.unmanageDialog.title,
-              ariaLabelledBy: 'confirm-dialog-title',
-              ariaDescribedBy: 'confirm-dialog-message',
-            });
-            ref.closed.subscribe((ok) => {
-              if (ok) execute(prev.preview_token);
-            });
-          } else {
-            execute();
+  private changeWithPreview(
+    subnetId: number,
+    url: string,
+    body: object,
+    title: string,
+    confirmLabel: string,
+    execute: (token: string) => Observable<unknown>,
+    success: string,
+    closesSheet = false,
+  ): void {
+    if (this.busy()) return;
+    this.busy.set(true);
+    const fail = (err: { error?: { message?: string } }) => {
+      this.busy.set(false);
+      this.toast.show(this.text.toast.changeFailed, 'danger', err?.error?.message);
+    };
+    const commit = (token: string) => {
+      if (this.selectedDetail()?.id !== subnetId) {
+        this.busy.set(false);
+        return;
+      }
+      execute(token).subscribe({
+        next: () => {
+          this.busy.set(false);
+          if (this.selectedDetail()?.id === subnetId) {
+            if (closesSheet) this.selectedDetail.set(null);
+            else this.openDetail(subnetId);
           }
+          this.loadSubnets();
+          this.loadUndetermined();
+          this.toast.show(success, 'success');
         },
+        error: fail,
       });
+    };
+    this.http.post<DeletePreviewResponse>(url, body, this.options).subscribe({
+      next: (preview) => {
+        if (!preview.requires_confirm) {
+          commit(preview.preview_token);
+          return;
+        }
+        this.dialog
+          .open<boolean>(ConfirmDialogComponent, {
+            data: {
+              title,
+              confirmLabel,
+              danger: true,
+              message: this.text.unmanageDialog.message(
+                preview.total_ip_records,
+                preview.owned_ip_records,
+              ),
+            },
+            role: 'alertdialog',
+            ariaLabel: title,
+            ariaLabelledBy: 'confirm-dialog-title',
+            ariaDescribedBy: 'confirm-dialog-message',
+          })
+          .closed.subscribe((ok) => {
+            if (ok) commit(preview.preview_token);
+            else this.busy.set(false);
+          });
+      },
+      error: fail,
+    });
   }
 
-  addExclusion(subnetId: number): void {
-    this.http
-      .post<DeletePreviewResponse>(`/api/v1/subnets/${subnetId}/exclusions/preview`, this.newExcl, {
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      })
-      .subscribe({
-        next: (prev) => {
-          const execute = (token?: string) => {
-            this.http
-              .post(
-                `/api/v1/subnets/${subnetId}/exclusions`,
-                { ...this.newExcl, preview_token: token },
-                { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
-              )
-              .subscribe({
-                next: () => {
-                  this.newExcl = { start_ip: '', end_ip: '', reason: 'dhcp' };
-                  this.openDetail(subnetId);
-                  this.loadSubnets();
-                  this.toast.show(this.text.toast.exclusionAdded, 'success');
-                },
-                error: (err) =>
-                  this.toast.show(
-                    this.text.toast.exclusionAddFailed,
-                    'danger',
-                    err?.error?.message,
-                  ),
-              });
-          };
+  changeState(subnet: SubnetDetail, state: 'managed' | 'unmanaged'): void {
+    const url = `/api/v1/subnets/${subnet.id}/state`;
+    const body = {
+      state,
+      ...(state === 'unmanaged' ? { exclude_reason: this.unmanageReason } : {}),
+    };
+    const removing = state === 'unmanaged';
+    this.changeWithPreview(
+      subnet.id,
+      url + '/preview',
+      body,
+      removing ? this.text.unmanageDialog.title : this.text.detail.setManaged,
+      removing ? this.text.unmanageDialog.confirm : this.text.detail.setManaged,
+      (token) => this.http.put(url, { ...body, preview_token: token }, this.options),
+      removing ? this.text.toast.setUnmanaged : this.text.toast.setManaged,
+    );
+  }
 
-          if (prev.requires_confirm) {
-            const ref = this.dialog.open<boolean>(ConfirmDialogComponent, {
-              data: {
-                title: this.text.exclusionDialog.title,
-                message: this.text.exclusionDialog.message(
-                  prev.total_ip_records,
-                  prev.owned_ip_records,
-                ),
-                confirmLabel: this.text.exclusionDialog.confirm,
-                danger: true,
-              },
-              role: 'alertdialog',
-              ariaLabel: this.text.exclusionDialog.title,
-              ariaLabelledBy: 'confirm-dialog-title',
-              ariaDescribedBy: 'confirm-dialog-message',
-            });
-            ref.closed.subscribe((ok) => {
-              if (ok) execute(prev.preview_token);
-            });
-          } else {
-            execute();
-          }
-        },
-        error: (err) =>
-          this.toast.show(this.text.toast.exclusionInvalid, 'danger', err?.error?.message),
-      });
+  saveCidr(subnet: SubnetDetail): void {
+    const url = `/api/v1/subnets/${subnet.id}`;
+    const body = { ...this.cidrForm };
+    this.changeWithPreview(
+      subnet.id,
+      url + '/cidr/preview',
+      { cidr: body.cidr },
+      this.text.detail.editCidr,
+      this.text.detail.confirmCidr,
+      (token) => this.http.put(url, { ...body, preview_token: token }, this.options),
+      this.text.toast.cidrSaved,
+    );
+  }
+
+  deleteManual(subnet: SubnetDetail): void {
+    const url = `/api/v1/subnets/${subnet.id}`;
+    this.changeWithPreview(
+      subnet.id,
+      url + '/delete/preview',
+      {},
+      this.text.detail.removeManual,
+      this.text.detail.confirmRemoveManual,
+      (token) => this.http.delete(url, { ...this.options, body: { preview_token: token } }),
+      this.text.toast.manualRemoved,
+      true,
+    );
+  }
+
+  editExclusion(ex: SubnetDetail['exclusions'][number]): void {
+    this.editingExclusionId = ex.id;
+    this.newExcl = {
+      start_ip: ex.start_ip,
+      end_ip: ex.end_ip,
+      reason: ex.reason,
+      comment: ex.comment ?? '',
+    };
+  }
+  resetExclusionForm(): void {
+    this.editingExclusionId = null;
+    this.newExcl = { start_ip: '', end_ip: '', reason: 'dhcp', comment: '' };
+  }
+  addExclusion(subnetId: number): void {
+    const editing = this.editingExclusionId;
+    const url = `/api/v1/subnets/${subnetId}/exclusions` + (editing ? '/' + editing : '');
+    const body = { ...this.newExcl };
+    this.changeWithPreview(
+      subnetId,
+      url + '/preview',
+      body,
+      editing ? this.text.detail.editExclusion : this.text.exclusionDialog.title,
+      editing ? this.text.detail.confirmExclusion : this.text.exclusionDialog.confirm,
+      (token) =>
+        this.http.request(editing ? 'PUT' : 'POST', url, {
+          ...this.options,
+          body: { ...body, preview_token: token },
+        }),
+      editing ? this.text.toast.exclusionSaved : this.text.toast.exclusionAdded,
+    );
   }
 
   removeExclusion(subnetId: number, exclusionId: number): void {

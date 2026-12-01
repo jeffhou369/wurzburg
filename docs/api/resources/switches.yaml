@@ -147,7 +147,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VRFConfigCreateRequest'
+              $ref: '#/components/schemas/VRFConfigUpdateRequest'
       responses:
         '200':
           description: 更新成功
@@ -333,6 +333,8 @@ components:
         v3_username:
           type: string
           description: SNMPv3 使用者名稱（僅 SNMPv3 且已設定時回傳）
+        v3_auth_protocol: { type: string }
+        v3_priv_protocol: { type: string }
         has_v3_warning:
           type: boolean
           description: 若未設定額外 VRF 讀取設定，提示可能缺少 VRF 內位址
@@ -347,7 +349,7 @@ components:
     SwitchCreateRequest:
       type: object
       required: [name, mgmt_ip, platform, snmp_version]
-      properties:
+      properties: &switch_config_fields
         name:
           type: string
         mgmt_ip:
@@ -391,13 +393,13 @@ components:
           format: password
 
     SwitchUpdateRequest:
-      allOf:
-        - $ref: '#/components/schemas/SwitchCreateRequest'
+      type: object
+      properties: *switch_config_fields
 
     VRFConfigCreateRequest:
       type: object
       required: [vrf_name]
-      properties:
+      properties: &vrf_config_fields
         vrf_name:
           type: string
         snmp_context:
@@ -408,6 +410,10 @@ components:
         enabled:
           type: boolean
           default: true
+
+    VRFConfigUpdateRequest:
+      type: object
+      properties: *vrf_config_fields
 
     TestReadResult:
       type: object

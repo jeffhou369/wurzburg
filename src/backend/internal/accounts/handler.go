@@ -220,7 +220,11 @@ func (h *Handler) handleLoginOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	activeSource, _ := h.settings.Get(ctx, "active_auth_source")
+	activeSource, err := h.settings.Get(ctx, "active_auth_source")
+	if err != nil {
+		auth.WriteError(w, http.StatusServiceUnavailable, "auth_unavailable", "無法讀取驗證來源設定")
+		return
+	}
 	if activeSource == "" || activeSource == "none" {
 		auth.WriteError(w, http.StatusForbidden, "auth_source_not_configured", "園區尚未啟用組織驗證來源（AD/RADIUS），請聯繫系統管理員")
 		return
@@ -247,6 +251,12 @@ func (h *Handler) handleLoginOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 帳號歸屬採用完成驗證的來源，以維持不同目錄中同名帳號的隔離。
+	if userInfo == nil || (userInfo.AuthSource != "ad" && userInfo.AuthSource != "radius") {
+		auth.WriteError(w, http.StatusServiceUnavailable, "auth_unavailable", "驗證服務未回傳有效來源")
+		return
+	}
+	activeSource = userInfo.AuthSource
 	now := h.clock.Now()
 	// 自動建立或更新使用者
 	var id int64
@@ -505,34 +515,70 @@ func (h *Handler) handleToggleAdmin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	// 若欲停用，必須檢查系統是否至少保留一位啟用中的管理員
-	if !req.Enabled {
-		var activeAdmins int
-		_ = h.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE role = 'admin' AND enabled = TRUE`).Scan(&activeAdmins)
-		if activeAdmins <= 1 {
-			auth.WriteError(w, http.StatusConflict, "cannot_disable_last_admin", "無法停用最後一位啟用中的系統管理員")
-			return
-		}
-	}
-
-	now := h.clock.Now()
-	res, err := h.db.ExecContext(
-		ctx,
-		`UPDATE users SET enabled = ?, updated_at = ? WHERE id = ? AND role = 'admin' AND auth_source = 'local'`,
-		req.Enabled, now, targetID,
-	)
-	if err != nil {
+	err = h.toggleAdmin(ctx, targetID, req.Enabled, r.RemoteAddr, auth.UserFromContext(ctx))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到指定管理員")
+		return
+	case errors.Is(err, errLastAdmin):
+		auth.WriteError(w, http.StatusConflict, "cannot_disable_last_admin", "無法停用最後一位啟用中的系統管理員")
+		return
+	case err != nil:
 		auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新狀態失敗")
 		return
 	}
-	if affected, _ := res.RowsAffected(); affected == 0 {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到指定管理員")
-		return
-	}
-
-	u := auth.UserFromContext(ctx)
-	h.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "admin.toggle", "user", idStr, "切換管理員啟用狀態", map[string]any{"enabled": req.Enabled})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(`{"message":"狀態已成功更新"}`))
+}
+
+var errLastAdmin = errors.New("至少保留一位管理員")
+
+func (h *Handler) toggleAdmin(ctx context.Context, id int64, enabled bool, remote string, actor *auth.User) error {
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// 所有停用作業依主鍵順序鎖定同一批本機管理員，之後才計數與更新。
+	rows, err := tx.QueryContext(ctx, `SELECT id,enabled FROM users WHERE role='admin' AND auth_source='local' ORDER BY id FOR UPDATE`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var active int
+	var found, wasEnabled bool
+	for rows.Next() {
+		var current int64
+		var on bool
+		if err := rows.Scan(&current, &on); err != nil {
+			return err
+		}
+		if on {
+			active++
+		}
+		if current == id {
+			found = true
+			wasEnabled = on
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if !found {
+		return sql.ErrNoRows
+	}
+	if !enabled && wasEnabled && active <= 1 {
+		return errLastAdmin
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled=?,updated_at=? WHERE id=?`, enabled, h.clock.Now(), id); err != nil {
+		return err
+	}
+	if err := h.audit.LogTx(ctx, tx, actor.Username, actor.Role, remote, "admin.toggle", "user", strconv.FormatInt(id, 10), "切換管理員啟用狀態", map[string]any{"enabled": enabled}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

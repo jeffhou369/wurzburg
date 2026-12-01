@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
@@ -39,6 +40,9 @@ func (l *Logger) insert(
 	action, targetType, targetID, summary string,
 	details map[string]any,
 ) error {
+	if address, err := netip.ParseAddrPort(ipAddress); err == nil {
+		ipAddress = address.Addr().Unmap().String()
+	}
 	sanitized := sanitizeMap(details)
 	detailsJSON, err := json.Marshal(sanitized)
 	if err != nil {

@@ -592,45 +592,29 @@ func (h *Handler) handleUpdateSingle(w http.ResponseWriter, r *http.Request) {
 		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的請求")
 		return
 	}
-	if err := validateMail(req.OwnerMail); err != nil {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_email", err.Error())
-		return
-	}
-
 	ctx := r.Context()
-	u := auth.UserFromContext(ctx)
-
-	var ipAddr string
-	var ownerIDNull sql.NullInt64
-	err = h.db.QueryRowContext(ctx, `SELECT ip_address, owner_user_id FROM ip_records WHERE id = ?`, id).Scan(&ipAddr, &ownerIDNull)
-	if errors.Is(err, sql.ErrNoRows) {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到 IP 紀錄")
-		return
-	}
-	if !ownerIDNull.Valid {
-		auth.WriteError(w, http.StatusConflict, "not_registered", "尚未登記的位址請先執行登記動作")
-		return
-	}
-
-	ownerID := ownerIDNull.Int64
-	if !auth.CanEditRegistration(u, &ownerID) {
-		auth.WriteError(w, http.StatusForbidden, "forbidden", "僅擁有者或系統管理員可編輯此筆登記")
-		return
-	}
-
-	_, err = h.db.ExecContext(
-		ctx,
-		`UPDATE ip_records SET owner_mail = ?, device_type = ?, hostname = ?, notes = ?, updated_at = ? WHERE id = ?`,
-		strings.TrimSpace(req.OwnerMail), req.DeviceType, req.Hostname, req.Notes, h.clock.Now(), id,
-	)
+	invalidMail := validateMail(req.OwnerMail)
+	err = h.changeRegistrationTx(ctx, id, auth.UserFromContext(ctx), r.RemoteAddr, "registration.update", func(tx *sql.Tx, ip string) (string, map[string]any, error) {
+		if invalidMail != nil {
+			return "", nil, invalidMail
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE ip_records SET owner_mail = ?, device_type = ?, hostname = ?, notes = ?, updated_at = ? WHERE id = ?`, strings.TrimSpace(req.OwnerMail), req.DeviceType, req.Hostname, req.Notes, h.clock.Now(), id)
+		return fmt.Sprintf("更新 %s 登記備註與聯絡資料", ip), map[string]any{"owner_mail": req.OwnerMail, "device_type": req.DeviceType}, err
+	})
 	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新登記資料失敗")
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			auth.WriteError(w, http.StatusNotFound, "not_found", "找不到 IP 紀錄")
+		case errors.Is(err, errUnregistered):
+			auth.WriteError(w, http.StatusConflict, "not_registered", "尚未登記的位址請先執行登記動作")
+		case errors.Is(err, errWrongOwner):
+			auth.WriteError(w, http.StatusForbidden, "forbidden", "僅擁有者或系統管理員可編輯此筆登記")
+		case invalidMail != nil && errors.Is(err, invalidMail):
+			auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_email", invalidMail.Error())
+		default:
+			auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新登記資料失敗")
+		}
 		return
-	}
-
-	if h.audit != nil {
-		h.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "registration.update", "ip_record", ipAddr,
-			fmt.Sprintf("更新 %s 登記備註與聯絡資料", ipAddr), map[string]any{"owner_mail": req.OwnerMail, "device_type": req.DeviceType})
 	}
 
 	h.handleGetDetail(w, r)
@@ -736,37 +720,32 @@ func (h *Handler) handleBatchRegister(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]batchItemResult, 0, len(ids))
 	for _, id := range ids {
-		var ipAddr string
-		var ownerNull sql.NullInt64
-		err := h.db.QueryRowContext(ctx, `SELECT ip_address, owner_user_id FROM ip_records WHERE id = ?`, id).Scan(&ipAddr, &ownerNull)
-		if err != nil {
-			results = append(results, batchItemResult{IPRecordID: id, Success: false, Reason: "找不到紀錄"})
-			continue
+		res := batchItemResult{IPRecordID: id}
+		err := h.mutateRegistrationTx(ctx, id, u, r.RemoteAddr, "registration.create", func(ip string, owner sql.NullInt64) error {
+			res.IPAddress = ip
+			if owner.Valid {
+				return errAlreadyRegistered
+			}
+			return nil
+		}, func(tx *sql.Tx, ip string) (string, map[string]any, error) {
+			_, err := tx.ExecContext(ctx, `UPDATE ip_records SET owner_user_id = ?, owner_mail = ?, device_type = ?, hostname = ?, notes = ?, registration = 'registered', registered_at = ?, confirmed_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`, targetOwnerID, strings.TrimSpace(req.OwnerMail), req.DeviceType, req.Hostname, req.Notes, now, now, expiresAt, now, id)
+			if err != nil {
+				return "", nil, err
+			}
+			_, err = tx.ExecContext(ctx, `DELETE FROM notification_states WHERE dedup_key LIKE ?`, dedupkey.UnregisteredPattern(ip))
+			return fmt.Sprintf("登記位址 %s 予 %s", ip, targetOwnerUsername), map[string]any{"batch": isBatch, "owner": targetOwnerUsername, "owner_mail": req.OwnerMail}, err
+		})
+		switch {
+		case err == nil:
+			res.Success = true
+		case errors.Is(err, sql.ErrNoRows):
+			res.Reason = "找不到紀錄"
+		case errors.Is(err, errAlreadyRegistered):
+			res.Reason = "此位址已有擁有者，不可重複登記"
+		default:
+			res.Reason = "資料庫更新失敗"
 		}
-		if ownerNull.Valid {
-			results = append(results, batchItemResult{IPRecordID: id, IPAddress: ipAddr, Success: false, Reason: "此位址已有擁有者，不可重複登記"})
-			continue
-		}
-
-		_, err = h.db.ExecContext(
-			ctx,
-			`UPDATE ip_records SET owner_user_id = ?, owner_mail = ?, device_type = ?, hostname = ?, notes = ?, registration = 'registered', registered_at = ?, confirmed_at = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
-			targetOwnerID, strings.TrimSpace(req.OwnerMail), req.DeviceType, req.Hostname, req.Notes, now, now, expiresAt, now, id,
-		)
-		if err != nil {
-			results = append(results, batchItemResult{IPRecordID: id, IPAddress: ipAddr, Success: false, Reason: "資料庫更新失敗"})
-			continue
-		}
-
-		// 解除此位址未登記去重狀態
-		_, _ = h.db.ExecContext(ctx, `DELETE FROM notification_states WHERE dedup_key LIKE ?`, dedupkey.UnregisteredPattern(ipAddr))
-
-		if h.audit != nil {
-			h.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "registration.create", "ip_record", ipAddr,
-				fmt.Sprintf("登記位址 %s 予 %s", ipAddr, targetOwnerUsername),
-				map[string]any{"batch": isBatch, "owner": targetOwnerUsername, "owner_mail": req.OwnerMail})
-		}
-		results = append(results, batchItemResult{IPRecordID: id, IPAddress: ipAddr, Success: true})
+		results = append(results, res)
 	}
 
 	writeBatchResult(w, results)

@@ -48,6 +48,10 @@ Blocked by: 12
 - 前端 `subnets.page.ts`：整合 CDK ConfirmDialog 顯示刪除總數及已登記數警告。
 - 已透過 MariaDB 容器整合測試驗證預覽、憑證校驗失敗 (409)、確認刪除及稽核明細。
 
+### 2026-12-01 第 33 張逐卡核對
+
+`subnets.yaml` 補手動網段 DELETE 及預覽、既有排除範圍 PUT 及預覽。第 43 張 B 的 `TestScopeRemediation` 已在 MariaDB 驗證舊歸屬修復、重疊網段、逐筆稽核、權限及過期預覽；網段元件三個案例通過。完整實際瀏覽器結果見第 43 張 I。
+
 ## 參考
 
 - 開發規格第 3.2 節（排除範圍）、第 3.3 節

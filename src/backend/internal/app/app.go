@@ -6,6 +6,7 @@ package app
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"log/slog"
 
@@ -42,12 +43,18 @@ type Modules struct {
 
 // Mount 建立所有業務功能模組並把路由掛載到 srv。
 func Mount(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock) *Modules {
+	return MountWithADRoots(ctx, srv, db, clk, nil)
+}
+
+// MountWithADRoots 可指定此執行個體信任的目錄服務憑證；正式環境預設沿用系統信任庫。
+func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock, roots *x509.CertPool) *Modules {
 	ouiSvc := oui.NewService(db, clk, srv.Audit)
 	if err := ouiSvc.EnsureLoaded(ctx); err != nil {
 		slog.Warn("初始化本地 OUI 資料庫失敗", "error", err)
 	}
 
 	authSrcMgr := authsource.NewDynamicManager(db, srv.Settings, srv.Audit)
+	authSrcMgr.ADRoots = roots
 	accountsHandler := accounts.NewHandler(db, clk, srv.Sessions, srv.Settings, srv.Audit, authSrcMgr)
 	auditHandler := audit.NewHandler(db)
 	purgeSvc := purge.NewService(db, clk, srv.Settings, srv.Audit)

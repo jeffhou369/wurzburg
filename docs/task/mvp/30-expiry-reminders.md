@@ -56,6 +56,10 @@ Blocked by: 19
 - 於 `internal/notifications/service.go` 實作 `RunExpiryReminders`，支援設定檔參數化之提前天數、復催間隔與次數上限；依 `owner_mail` 合併同一天催認之多筆記錄，僅最後一次復催副本給系統管理員，去重鍵採用 `expiry|{ip}|{expires_at}|{round}`，並於重新確認與釋放時清除舊去重狀態。
 - 已透過 MariaDB 整合測試 `TestMailerAndNotificationsE2E/Ticket30_ExpiryRemindersLifecycle` 完整驗證從 -14 天到 +35 天的生命週期。
 
+### 2026-12-01 第 33 張逐卡核對
+
+核對 `expiry_advance_days`、復催間隔及上限。第 43 張 F 依園區日曆日期與已送達輪次選擇待寄項目；`notification_states.delivery_pending` 保存投遞中狀態，供寄後結果不確定時核對。
+
 ## 邊界
 
 - 測試需要的登記用資料擺設工具準備，並用測試控制的時鐘推進；不依賴第 18 張。

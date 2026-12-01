@@ -27,14 +27,16 @@ func (s *ScopeService) handlePreviewStateChange(w http.ResponseWriter, r *http.R
 	var recs []affectedRecord
 	var token string
 	err := s.runPreviewTx(r.Context(), id, func(tx *sql.Tx, row scopeRow) error {
-		if req.State != StateUnmanaged {
-			return nil // 只有改為不納管才會刪除 IP 紀錄
+		if req.State != StateManaged && req.State != StateUnmanaged {
+			return newScopeError(http.StatusUnprocessableEntity, "invalid_state", "無效的網段狀態")
 		}
-		var err error
-		recs, err = loadAffectedRecords(r.Context(), tx, id, false, allRecords)
+		target := row
+		target.state = req.State
+		impact, err := subnetImpact(r.Context(), tx, row, &target, false)
 		if err != nil {
 			return err
 		}
+		recs = impact.deleted
 		token = s.previewTokenFor(stateOpDesc(id, row.cidr, row.state, req.State), recs)
 		return nil
 	})
@@ -77,20 +79,16 @@ func (s *ScopeService) handleChangeState(w http.ResponseWriter, r *http.Request)
 			return errSubnetNotFound()
 		}
 
+		target := row
+		target.state = req.State
+		impact, err := subnetImpact(r.Context(), tx, row, &target, true)
+		if err != nil {
+			return err
+		}
+		if err = s.applyImpact(tx, r, id, impact, stateOpDesc(id, row.cidr, row.state, req.State), req.PreviewToken, "subnet.unmanage_delete", "unmanage", fmt.Sprintf("網段 %s 變更狀態為 %s (%s)", row.cidr, req.State, req.ExcludeReason)); err != nil {
+			return err
+		}
 		if req.State == StateUnmanaged {
-			recs, err := loadAffectedRecords(r.Context(), tx, id, true, allRecords)
-			if err != nil {
-				return err
-			}
-			if len(recs) > 0 {
-				if !s.previewTokenMatches(stateOpDesc(id, row.cidr, row.state, req.State), recs, req.PreviewToken) {
-					return newScopeError(http.StatusConflict, "preview_mismatch", "資料已異動或尚未通過刪除預覽確認，請重新預覽")
-				}
-				if err := s.deleteWithAudit(r.Context(), tx, r, id, recs,
-					"subnet.unmanage_delete", "unmanage", fmt.Sprintf("網段 %d 改為不納管 (%s)", id, req.ExcludeReason)); err != nil {
-					return err
-				}
-			}
 			if _, err := tx.ExecContext(
 				r.Context(),
 				`UPDATE subnets SET state = 'unmanaged', exclude_reason = ?, exclude_comment = ?, updated_at = ? WHERE id = ?`,

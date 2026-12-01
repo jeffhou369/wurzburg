@@ -191,8 +191,8 @@ func loadSnapshot(ctx context.Context, q scopeQuerier, subnetRows []scopeRow, sh
 	return snap, nil
 }
 
-func loadGateways(ctx context.Context, q scopeQuerier, query string, snap *Snapshot) error {
-	rows, err := q.QueryContext(ctx, query)
+func loadGateways(ctx context.Context, q scopeQuerier, query string, snap *Snapshot, args ...any) error {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

@@ -19,8 +19,21 @@ func TestLDAPSimulatorWithRealADClient(t *testing.T) {
 		{Username: "user01", Password: "SimUserPass#01", DisplayName: "王工程師", Mail: "user01@campus.test", InGroup: true},
 		{Username: "outsider", Password: "SimUserPass#99", DisplayName: "外部人員", Mail: "outsider@campus.test", InGroup: false},
 	})
+	// 舊設定的同一個 ldap:// 網址在明文模式被拒絕，切換 StartTLS 後經憑證驗證可登入。
+	legacy := authsource.ADConfig{URL: sim.startTLSURL, RootCAs: sim.roots, BindDN: ldapSimBindDN, BindPassword: ldapSimBindPassword, BaseDN: ldapSimBaseDN, AllowedGroup: ldapSimAllowedGroup}
+	if _, err := authsource.NewADClient(legacy).Authenticate(ctx, "user01", "SimUserPass#01"); !errors.Is(err, interfaces.ErrAuthUnavailable) {
+		t.Fatal("舊明文設定應拒絕驗證", err)
+	}
+	legacy.UseTLS = true
+	if _, err := authsource.NewADClient(legacy).Authenticate(ctx, "user01", "SimUserPass#01"); err != nil {
+		t.Fatal("切換 StartTLS 後應能登入", err)
+	}
+	untrusted := authsource.NewADClient(authsource.ADConfig{URL: sim.url})
+	if _, err := untrusted.Authenticate(ctx, "user01", "SimUserPass#01"); !errors.Is(err, interfaces.ErrAuthUnavailable) {
+		t.Fatal("必須拒絕不受信任的目錄伺服器憑證", err)
+	}
 	client := authsource.NewADClient(authsource.ADConfig{
-		URL: sim.url, UseTLS: false,
+		URL: sim.url, RootCAs: sim.roots, UseTLS: false,
 		BindDN: ldapSimBindDN, BindPassword: ldapSimBindPassword,
 		BaseDN: ldapSimBaseDN, AllowedGroup: ldapSimAllowedGroup,
 	})
@@ -44,7 +57,7 @@ func TestLDAPSimulatorWithRealADClient(t *testing.T) {
 	}
 
 	wrongBind := authsource.NewADClient(authsource.ADConfig{
-		URL: sim.url, BindDN: ldapSimBindDN, BindPassword: "WrongBindPass#41", BaseDN: ldapSimBaseDN,
+		URL: sim.url, RootCAs: sim.roots, BindDN: ldapSimBindDN, BindPassword: "WrongBindPass#41", BaseDN: ldapSimBaseDN,
 	})
 	if _, err := wrongBind.Authenticate(ctx, "user01", "SimUserPass#01"); err == nil {
 		t.Error("服務帳號密碼錯誤時應驗證失敗")

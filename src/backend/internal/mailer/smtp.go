@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,16 +57,26 @@ func (m *SMTPMailer) LoadConfig(ctx context.Context) (SMTPConfig, error) {
 	if m.settings == nil {
 		return SMTPConfig{}, errors.New("設定儲存庫未初始化")
 	}
-	host, _ := m.settings.Get(ctx, "smtp_host")
-	port := m.settings.GetInt(ctx, "smtp_port", 587)
-	tlsMode, _ := m.settings.Get(ctx, "smtp_tls_mode")
-	if tlsMode == "" {
-		tlsMode = "starttls"
+	values, err := m.settings.ReadValues(ctx, "smtp_host", "smtp_port", "smtp_tls_mode", "smtp_username", "smtp_password", "smtp_sender")
+	if err != nil {
+		return SMTPConfig{}, fmt.Errorf("無法讀取 SMTP 設定: %w", err)
 	}
-	user, _ := m.settings.Get(ctx, "smtp_username")
-	pass, _ := m.settings.GetSecret(ctx, "smtp_password")
-	sender, _ := m.settings.Get(ctx, "smtp_sender")
-
+	host, user, pass, sender := values["smtp_host"], values["smtp_username"], values["smtp_password"], values["smtp_sender"]
+	port := 587
+	if values["smtp_port"] != "" {
+		port, err = strconv.Atoi(values["smtp_port"])
+		if err != nil || port < 1 || port > 65535 {
+			return SMTPConfig{}, errors.New("SMTP 埠設定無效")
+		}
+	}
+	tlsMode := values["smtp_tls_mode"]
+	switch tlsMode {
+	case "":
+		tlsMode = "starttls"
+	case "starttls", "smtps", "none":
+	default:
+		return SMTPConfig{}, errors.New("SMTP 加密模式無效")
+	}
 	if host == "" || sender == "" {
 		return SMTPConfig{}, errors.New("SMTP 主機或寄件人信箱尚未設定")
 	}
@@ -190,34 +201,40 @@ func writeBase64Wrapped(buf *bytes.Buffer, data []byte) {
 }
 
 func (m *SMTPMailer) sendViaNetwork(ctx context.Context, cfg SMTPConfig, msg interfaces.MailMessage, raw []byte) error {
-	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
-	var client *smtp.Client
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	transport := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	dialer := &net.Dialer{}
+	var conn net.Conn
 	var err error
-
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	if cfg.TLSMode == "smtps" {
-		conn, dialErr := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: cfg.Host})
-		if dialErr != nil {
-			return fmt.Errorf("SMTPS 連線失敗: %w", dialErr)
-		}
-		client, err = smtp.NewClient(conn, cfg.Host)
+		conn, err = (&tls.Dialer{NetDialer: dialer, Config: transport}).DialContext(ctx, "tcp", addr)
 	} else {
-		conn, dialErr := dialer.DialContext(ctx, "tcp", addr)
-		if dialErr != nil {
-			return fmt.Errorf("SMTP 連線失敗: %w", dialErr)
-		}
-		client, err = smtp.NewClient(conn, cfg.Host)
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
 	}
+	if err != nil {
+		return fmt.Errorf("SMTP 連線失敗: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	client, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = client.Close() }()
+	return submitMessage(client, cfg, msg, raw, transport)
+}
 
+func submitMessage(client *smtp.Client, cfg SMTPConfig, msg interfaces.MailMessage, raw []byte, transport *tls.Config) error {
 	if cfg.TLSMode == "starttls" {
-		if ok, _ := client.Extension("STARTTLS"); ok {
-			if err := client.StartTLS(&tls.Config{ServerName: cfg.Host}); err != nil {
-				return fmt.Errorf("STARTTLS 交握失敗: %w", err)
-			}
+		if ok, _ := client.Extension("STARTTLS"); !ok {
+			return errors.New("SMTP 伺服器未提供必要的 STARTTLS")
+		}
+		if err := client.StartTLS(transport); err != nil {
+			return fmt.Errorf("STARTTLS 交握失敗: %w", err)
 		}
 	}
 
@@ -250,5 +267,7 @@ func (m *SMTPMailer) sendViaNetwork(ctx context.Context, cfg SMTPConfig, msg int
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return client.Quit()
+	// DATA 已獲伺服器接受；結束連線失敗不會撤回已寄出的信。
+	_ = client.Quit()
+	return nil
 }

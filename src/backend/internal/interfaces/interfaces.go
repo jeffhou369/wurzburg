@@ -37,21 +37,22 @@ func (e *CollectError) Unwrap() error {
 
 // VRFReadInput 代表單筆待採集的 VRF 讀取設定。
 type VRFReadInput struct {
-	SwitchID      int64
-	VRFConfigID   int64
-	MgmtIP        string
-	Platform      string // ios-xe | nx-os
-	SNMPVersion   string // v2c | v3
-	SNMPPort      int
-	TimeoutMs     int
-	VRFName       string
-	SNMPContext   string
-	SNMPCommunity string
-	V3Username    string
-	V3AuthProto   string
-	V3AuthPass    string
-	V3PrivProto   string
-	V3PrivPass    string
+	ConfigRevision int64
+	SwitchID       int64
+	VRFConfigID    int64
+	MgmtIP         string
+	Platform       string // ios-xe | nx-os
+	SNMPVersion    string // v2c | v3
+	SNMPPort       int
+	TimeoutMs      int
+	VRFName        string
+	SNMPContext    string
+	SNMPCommunity  string
+	V3Username     string
+	V3AuthProto    string
+	V3AuthPass     string
+	V3PrivProto    string
+	V3PrivPass     string
 }
 
 // ARPObservation 代表單一筆 ARP 觀測輸出。
@@ -73,6 +74,7 @@ type InterfaceAddress struct {
 
 // PollOutput 定義採集模組對系統其他部分唯一輸出的三樣資料。
 type PollOutput struct {
+	ConfigRevision     int64
 	VRFConfigID        int64
 	SwitchID           int64
 	VRFName            string

@@ -3,6 +3,11 @@
  * 沿用 auth.i18n.ts 的 `as const` 寫法；需要帶入變數的字串以函式表示。
  */
 export const CONFLICTS_TEXT = {
+  pages: '衝突清單分頁',
+  previous: '上一頁',
+  next: '下一頁',
+  firstSeen: '首次見到',
+  lastSeen: '最近見到',
   title: 'MAC 衝突告警',
   subtitle: '檢視並裁決同一位址出現多個 MAC 或已登記位址變更 MAC 之情形',
   empty: {

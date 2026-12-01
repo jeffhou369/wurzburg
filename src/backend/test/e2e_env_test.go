@@ -93,7 +93,7 @@ func startE2E(t *testing.T, start time.Time, snmpInitial map[string][]byte) *e2e
 		t.Fatalf("建立初始管理員失敗: %v", err)
 	}
 	srv := server.New(cfg, db, e.clk)
-	e.mods = app.Mount(ctx, srv, db, e.clk)
+	e.mods = app.MountWithADRoots(ctx, srv, db, e.clk, e.ldap.roots)
 	e.router = apiRouter(t, srv)
 
 	// 模擬伺服器端的 Secret 不經由本系統的 API 建立，另外登錄到掃描器。

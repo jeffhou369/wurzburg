@@ -24,6 +24,10 @@ Blocked by: 03, 05, 06
 - 後端 `internal/audit/handler.go`：實作 `GET /api/v1/audit/logs`（僅系統管理員存取、伺服端分頁、依 ID 由新到舊排序與解析 `details_json`）。
 - 前端 `audit.page.ts`：實作稽核清單頁、等寬時間／IP、可展開明細面板、分頁與空狀態，並已通過 MariaDB 整合測試及前端編譯驗證。
 
+### 2026-12-01 第 33 張逐卡核對
+
+`audit.yaml` 的紀錄清單由 `internal/audit/handler.go` 讀取 `audit_logs.details_json`。第 41 張觀察到的直連來源埠號在寫入時正規化；跨頁面園區時區由第 43 張 H 驗證。
+
 ## 邊界
 
 - 只修改本功能自己的後端模組、頁面、介面文字與自己那一份 API 描述；共用的檔案不要改。

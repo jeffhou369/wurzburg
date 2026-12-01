@@ -39,6 +39,8 @@ Blocked by: 32
 
 ## Comments
 
+2026-12-01 發布簽核：Jeff 已確認 MVP 收信與測試環境雙平台採集，並核准第 35、36、43 張結案。備份由部署端管理者自行決定，詳見[交付紀錄](43-review-remediation.md)。
+
 已完成 34 — 安裝文件與 README.md：
 - 撰寫根目錄 `README.md`：概述系統核心價值、為誰而做、運作機制、Docker Compose 最小啟動指引、文件導引與 MIT 授權條款。
 - 撰寫完整安裝手冊 `docs/install.md`：

@@ -99,7 +99,7 @@ func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInp
 	ifDescrs := make(map[int64]string)
 
 	// 1. 讀取介面名稱 (IF-MIB::ifName) 與備援 (ifDescr)
-	_ = g.BulkWalk(".1.3.6.1.2.1.31.1.1.1.1", func(pdu gosnmp.SnmpPDU) error {
+	nameErr := g.BulkWalk(".1.3.6.1.2.1.31.1.1.1.1", func(pdu gosnmp.SnmpPDU) error {
 		idx := extractLastIndex(pdu.Name)
 		if idx > 0 {
 			if b, ok := pdu.Value.([]byte); ok {
@@ -108,8 +108,8 @@ func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInp
 		}
 		return nil
 	})
-	if len(ifNames) == 0 {
-		_ = g.BulkWalk(".1.3.6.1.2.1.2.2.1.2", func(pdu gosnmp.SnmpPDU) error {
+	if nameErr != nil || len(ifNames) == 0 {
+		err = g.BulkWalk(".1.3.6.1.2.1.2.2.1.2", func(pdu gosnmp.SnmpPDU) error {
 			idx := extractLastIndex(pdu.Name)
 			if idx > 0 {
 				if b, ok := pdu.Value.([]byte); ok {
@@ -118,6 +118,12 @@ func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInp
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, classifyError(err)
+		}
+		if nameErr != nil && len(ifDescrs) == 0 {
+			return nil, classifyError(nameErr)
+		}
 	}
 
 	mergedIfNames := make(map[int64]string)

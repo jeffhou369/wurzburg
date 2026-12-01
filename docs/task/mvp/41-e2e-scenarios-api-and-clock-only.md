@@ -87,3 +87,7 @@ Blocked by: 39, 40
   - 後端：`gofmt`、`go vet`、golangci-lint v2.15.0（0 issues）、`go test -race -count=1 ./...` 全部通過（`test` 套件約 221 秒）；API 契約涵蓋率與 Secret 掃描沒有發現問題。
   - 前端：產生型別一致，`lint`、`format:check`、`build` 通過，單元測試 155／155。
 - 2026-11-13：PR #9 的 CI 全部通過（18 項通過、1 項依設計略過），本張完成。第一次執行時 `TestSNMPSimulatorWithRealCollector` 在 CI 失敗，原因與處理見上方「觀察到但沒有處理的事項」最後一項。
+
+### 2026-12-01 後續處置
+
+本張 11 月記錄的四個觀察，已分別對應到稽核來源正規化、最終採集失敗日誌、登記編輯授權順序與介面名稱備援。[第 33 張](33-end-to-end-integration.md)列出實作及原工作項目，[第 43 張](43-review-remediation.md)登記本次測試證據。實體交換器的介面表與耗時仍待第 36 張。

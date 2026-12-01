@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -19,6 +20,7 @@ import { SWITCHES_TEXT } from './switches.i18n';
 import type { components } from '../../core/api.types';
 
 type SwitchItem = components['schemas']['Switch'];
+type VRF = components['schemas']['VRFReadConfig'];
 type TestReadResult = components['schemas']['TestReadResult'];
 
 @Component({
@@ -96,6 +98,9 @@ type TestReadResult = components['schemas']['TestReadResult'];
               </div>
 
               <div class="sw-actions">
+                <button type="button" class="btn btn-secondary btn-sm" (click)="openAddSwitch(sw)">
+                  {{ text.editSwitch }}
+                </button>
                 <button type="button" class="btn btn-secondary btn-sm" (click)="openAddVRF(sw)">
                   {{ text.card.addVrf }}
                 </button>
@@ -191,6 +196,20 @@ type TestReadResult = components['schemas']['TestReadResult'];
                       <span>{{ text.card.testRead }}</span>
                     </button>
 
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      (click)="openAddVRF(sw, vrf)"
+                    >
+                      {{ text.editVrf }}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-sm"
+                      (click)="toggleVrf(sw, vrf)"
+                    >
+                      {{ vrf.enabled ? text.card.stopPolling : text.card.resumePolling }}
+                    </button>
                     @if (!vrf.is_default) {
                       <button
                         type="button"
@@ -215,7 +234,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
 
     <app-sheet-container
       [open]="addSwitchOpen()"
-      [title]="text.addSwitchForm.title"
+      [title]="editSwitchId() ? text.editSwitch : text.addSwitchForm.title"
       (closed)="addSwitchOpen.set(false)"
     >
       <form class="form-stack" (ngSubmit)="saveNewSwitch()">
@@ -260,6 +279,49 @@ type TestReadResult = components['schemas']['TestReadResult'];
             <option value="v2c">{{ text.addSwitchForm.v2cReadOnly }}</option>
           </select>
         </div>
+        <div class="field-group">
+          <label for="swPort">{{ text.port }}</label><input
+            id="swPort"
+            name="swPort"
+            type="number"
+            min="1"
+            max="65535"
+            class="form-input font-mono"
+            [(ngModel)]="newSw.snmp_port"
+            required
+          />
+        </div>
+        <div class="field-group">
+          <label for="swTimeout">{{ text.timeout }}</label><input
+            id="swTimeout"
+            name="swTimeout"
+            type="number"
+            min="500"
+            max="60000"
+            class="form-input font-mono"
+            [(ngModel)]="newSw.timeout_ms"
+            required
+          />
+        </div>
+        <div class="field-group">
+          <label for="swLabel">{{ text.label }}</label><input
+            id="swLabel"
+            name="swLabel"
+            class="form-input"
+            [(ngModel)]="newSw.role_label"
+          />
+        </div>
+        <div class="field-group">
+          <label for="swNotes">{{ text.notes }}</label><textarea
+            id="swNotes"
+            name="swNotes"
+            class="form-input"
+            [(ngModel)]="newSw.notes"
+          ></textarea>
+        </div>
+        @if (editSwitchId()) {
+          <p>{{ text.keepSecret }}</p>
+        }
         @if (newSw.snmp_version === 'v2c') {
           <div class="field-group">
             <label for="swComm">{{ text.addSwitchForm.community }}</label>
@@ -269,7 +331,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
               type="password"
               class="form-input"
               [(ngModel)]="newSw.snmp_community"
-              required
+              [required]="!editSwitchId()"
             />
           </div>
         } @else {
@@ -283,6 +345,30 @@ type TestReadResult = components['schemas']['TestReadResult'];
               [(ngModel)]="newSw.v3_username"
               required
             />
+          </div>
+          <div class="field-group">
+            <label for="swAuth">{{ text.authProtocol }}</label><select
+              id="swAuth"
+              name="swAuth"
+              class="form-select"
+              [(ngModel)]="newSw.v3_auth_protocol"
+            >
+              <option>SHA256</option>
+              <option>SHA</option>
+              <option>MD5</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="swPriv">{{ text.privProtocol }}</label><select
+              id="swPriv"
+              name="swPriv"
+              class="form-select"
+              [(ngModel)]="newSw.v3_priv_protocol"
+            >
+              <option>AES</option>
+              <option>AES128</option>
+              <option>DES</option>
+            </select>
           </div>
           <div class="field-group">
             <label for="v3AuthPass">{{ text.addSwitchForm.authPassphrase }}</label>
@@ -316,11 +402,14 @@ type TestReadResult = components['schemas']['TestReadResult'];
 
     <app-sheet-container
       [open]="addVrfTarget() !== null"
-      [title]="text.addVrfForm.title"
+      [title]="editVrf() ? text.editVrf : text.addVrfForm.title"
       (closed)="addVrfTarget.set(null)"
     >
       @if (addVrfTarget(); as target) {
         <form class="form-stack" (ngSubmit)="saveNewVRF()">
+          @if (editVrf()) {
+            <p>{{ text.keepSecret }}</p>
+          }
           <div class="field-group">
             <label for="vrfName">{{ text.addVrfForm.name }}</label>
             <input
@@ -341,7 +430,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
                 type="text"
                 class="form-input font-mono"
                 [(ngModel)]="newVrf.snmp_context"
-                required
+                [required]="!editVrf()?.is_default"
               />
             </div>
           } @else {
@@ -353,7 +442,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
                 type="password"
                 class="form-input"
                 [(ngModel)]="newVrf.snmp_community"
-                required
+                [required]="!editVrf()"
               />
             </div>
           }
@@ -361,7 +450,9 @@ type TestReadResult = components['schemas']['TestReadResult'];
             <button type="button" class="btn btn-secondary" (click)="addVrfTarget.set(null)">
               {{ text.actions.cancel }}
             </button>
-            <button type="submit" class="btn btn-primary">{{ text.addVrfForm.submit }}</button>
+            <button type="submit" class="btn btn-primary">
+              {{ editVrf() ? text.saveVrf : text.addVrfForm.submit }}
+            </button>
           </div>
         </form>
       }
@@ -535,7 +626,16 @@ export class SwitchesPage implements OnInit {
   protected readonly addSwitchOpen = signal(false);
   protected readonly addVrfTarget = signal<SwitchItem | null>(null);
 
+  protected readonly editSwitchId = signal<number | null>(null);
+  protected readonly editVrf = signal<VRF | null>(null);
+  private readonly campusTime = inject(CampusTime);
   protected newSw = {
+    snmp_port: 161,
+    timeout_ms: 3000,
+    role_label: '核心',
+    notes: '',
+    v3_auth_protocol: 'SHA256',
+    v3_priv_protocol: 'AES',
     name: '',
     mgmt_ip: '',
     platform: 'ios-xe',
@@ -612,56 +712,88 @@ export class SwitchesPage implements OnInit {
     });
   }
 
-  openAddSwitch(): void {
+  openAddSwitch(sw?: SwitchItem): void {
+    this.editSwitchId.set(sw?.id ?? null);
     this.newSw = {
-      name: '',
-      mgmt_ip: '',
-      platform: 'ios-xe',
-      snmp_version: 'v3',
+      name: sw?.name ?? '',
+      mgmt_ip: sw?.mgmt_ip ?? '',
+      platform: sw?.platform ?? 'ios-xe',
+      snmp_version: sw?.snmp_version ?? 'v3',
+      snmp_port: sw?.snmp_port ?? 161,
+      timeout_ms: sw?.timeout_ms ?? 3000,
+      role_label: sw?.role_label ?? '核心',
+      notes: sw?.notes ?? '',
+      v3_username: sw?.v3_username ?? '',
+      v3_auth_protocol: sw?.v3_auth_protocol ?? 'SHA256',
+      v3_priv_protocol: sw?.v3_priv_protocol ?? 'AES',
       snmp_community: '',
-      v3_username: '',
       v3_auth_pass: '',
       v3_priv_pass: '',
     };
     this.addSwitchOpen.set(true);
   }
-
   saveNewSwitch(): void {
-    this.http
-      .post<SwitchItem>('/api/v1/switches', this.newSw, {
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      })
-      .subscribe({
-        next: () => {
-          this.addSwitchOpen.set(false);
-          this.loadSwitches();
-          this.toast.show(this.text.toast.switchCreated, 'success');
-        },
-        error: (err) =>
-          this.toast.show(this.text.toast.switchCreateFailed, 'danger', err?.error?.message),
-      });
+    const id = this.editSwitchId();
+    const request = id
+      ? this.http.put('/api/v1/switches/' + id, this.newSw, this.writeOptions)
+      : this.http.post('/api/v1/switches', this.newSw, this.writeOptions);
+    request.subscribe({
+      next: () => {
+        this.addSwitchOpen.set(false);
+        this.loadSwitches();
+        this.toast.show(id ? this.text.updated : this.text.toast.switchCreated, 'success');
+      },
+      error: (err) =>
+        this.toast.show(
+          id ? this.text.toast.updateFailed : this.text.toast.switchCreateFailed,
+          'danger',
+          err?.error?.message,
+        ),
+    });
   }
-
-  openAddVRF(sw: SwitchItem): void {
-    this.newVrf = { vrf_name: '', snmp_context: '', snmp_community: '' };
+  private readonly writeOptions = { headers: { 'X-Requested-With': 'XMLHttpRequest' } };
+  openAddVRF(sw: SwitchItem, vrf?: VRF): void {
+    this.editVrf.set(vrf ?? null);
+    this.newVrf = {
+      vrf_name: vrf?.vrf_name ?? '',
+      snmp_context: vrf?.snmp_context ?? '',
+      snmp_community: '',
+    };
     this.addVrfTarget.set(sw);
   }
-
   saveNewVRF(): void {
     const sw = this.addVrfTarget();
     if (!sw) return;
+    const vrf = this.editVrf();
+    const path = '/api/v1/switches/' + sw.id + '/vrfs';
+    const request = vrf
+      ? this.http.put(path + '/' + vrf.id, this.newVrf, this.writeOptions)
+      : this.http.post(path, this.newVrf, this.writeOptions);
+    request.subscribe({
+      next: () => {
+        this.addVrfTarget.set(null);
+        this.loadSwitches();
+        this.toast.show(vrf ? this.text.updated : this.text.toast.vrfCreated, 'success');
+      },
+      error: (err) =>
+        this.toast.show(
+          vrf ? this.text.toast.updateFailed : this.text.toast.vrfCreateFailed,
+          'danger',
+          err?.error?.message,
+        ),
+    });
+  }
+  toggleVrf(sw: SwitchItem, vrf: VRF): void {
     this.http
-      .post(`/api/v1/switches/${sw.id}/vrfs`, this.newVrf, {
-        headers: { 'X-Requested-With': 'XMLHttpRequest' },
-      })
+      .put(
+        '/api/v1/switches/' + sw.id + '/vrfs/' + vrf.id,
+        { enabled: !vrf.enabled },
+        this.writeOptions,
+      )
       .subscribe({
-        next: () => {
-          this.addVrfTarget.set(null);
-          this.loadSwitches();
-          this.toast.show(this.text.toast.vrfCreated, 'success');
-        },
+        next: () => this.loadSwitches(),
         error: (err) =>
-          this.toast.show(this.text.toast.vrfCreateFailed, 'danger', err?.error?.message),
+          this.toast.show(this.text.toast.updateFailed, 'danger', err?.error?.message),
       });
   }
 
@@ -685,10 +817,6 @@ export class SwitchesPage implements OnInit {
       .put(
         `/api/v1/switches/${sw.id}`,
         {
-          name: sw.name,
-          mgmt_ip: sw.mgmt_ip,
-          platform: sw.platform,
-          snmp_version: sw.snmp_version,
           enabled: !sw.enabled,
         },
         { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
@@ -767,6 +895,6 @@ export class SwitchesPage implements OnInit {
   }
 
   formatTime(iso: string): string {
-    return new Date(iso).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false });
+    return this.campusTime.format(iso);
   }
 }

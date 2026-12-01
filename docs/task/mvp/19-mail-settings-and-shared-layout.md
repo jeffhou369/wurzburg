@@ -21,7 +21,7 @@ Blocked by: 03, 05, 06
 
 **共用版面**
 
-- HTML：表格版型、inline CSS、內容寬約 600px；不用 JavaScript、外部字型、遠端 CSS 或背景圖；顏色沿用淺色主題的 token；根元素標示 `zh-Hant`。
+- HTML：表格版型、inline CSS，主要外框寬度設定為 900px，保留 `width:100%`（2026-11-16 依使用者要求由原 600px 增加 50%，見 Comments）；不用 JavaScript、外部字型、遠端 CSS 或背景圖；顏色沿用淺色主題的 token；根元素標示 `zh-Hant`。
 - 提供組成一封通知所需的區塊：標題與摘要、摘要數字列、明細表、主要按鈕（表格做的按鈕，並附同一個網址的純文字連結）、頁尾（系統顯示名稱、為何收到、請勿直接回覆、時區說明）。
 - 純文字版本由同一份內容產生，資訊與 HTML 對等；狀態以「[在線]」這類括號標籤呈現。
 - 放進信裡的使用者輸入一律跳脫。
@@ -51,6 +51,18 @@ Blocked by: 03, 05, 06
 - 後端 `internal/mailer/`：實作符合 `interfaces.Mailer` 的 `SMTPMailer`（`multipart/alternative` MIME、STARTTLS/SMTPS/無加密、指數退避 3 次重試、寫入 `notification_logs` 與保留期清理）、共用 600px 表格 inline-CSS HTML/純文字對等樣板 `RenderEmail`（自動跳脫 XSS），以及 `/settings/mail`、`/settings/mail/test`、`/notifications/logs`、`/notifications/states`、`/notifications/states/{dedupKey}/reset` API。
 - API 契約補充：於 `docs/api/resources/notifications.yaml` 與 `docs/api/openapi.yaml` 新增 `GET /api/v1/notifications/states` 供「通知紀錄」頁列出目前已通知的去重狀態並提供重設操作。
 - 前端：`settings/mail-settings.component.ts` 掛載於設定頁 `mail` 分頁；`notifications/notifications.page.ts` 實作寄送紀錄查詢、失敗原因標示與去重狀態重設，並完成單元測試驗證。
+
+### 2026-11-16 通知郵件加寬
+
+- 使用者回報九欄總表過於擁擠，要求寬度增加 50%。共用範本的 `width` 屬性與 `max-width` 由 600 改為 900px，三種通知及測試信共用；保留 `width:100%`、表格／inline CSS、字級、配色與資料內容。上方 600px 的完成紀錄保留為原始實作歷史。
+- 以文件示範位址及合成資料產生修正前後預覽，瀏覽器實際量測新版外框為 900px，樣本狀態文字由 6 行減為 2 行；這不是所有郵件資料或用戶端的保證。窄視窗、日期與長文字仍可換行。
+- `TestRenderEmailWideLayout` 驗證新尺寸、移除舊外框限制與 HTML／純文字資訊；本機合成樣本的修正前後純文字另逐位元組比對一致。既有跳脫與 MIME 測試通過。
+- 驗證：郵件套件 `go test -race -count=1 ./internal/mailer`、`go vet ./internal/mailer` 與後端 `go test -short -count=1 ./...` 通過；本次未執行需 Docker 的完整整合測試。
+- 沒有使用真實收件人或網路資料、沒有寄出真實郵件，也未完成 Outlook／Gmail／Apple Mail 呈現驗收；第 35 張的人類驗收狀態不變。
+
+### 2026-12-01 第 33 張逐卡核對
+
+通知紀錄與去重狀態路由可在 `notifications.yaml` 核對。第 43 張 F 處理 STARTTLS 及設定交易；H 處理通知分頁與讀取錯誤。郵件 900px 外框採用 11 月 16 日更新，Outlook／Gmail／Apple Mail 使用第 35 張實際驗收矩陣。
 
 ## 邊界
 

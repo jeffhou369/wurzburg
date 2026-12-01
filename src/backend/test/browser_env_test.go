@@ -144,7 +144,7 @@ func TestBrowserFlows(t *testing.T) {
 		t.Fatalf("建立初始管理員失敗: %v", err)
 	}
 	srv := server.New(cfg, db, clk)
-	app.Mount(ctx, srv, db, clk)
+	app.MountWithADRoots(ctx, srv, db, clk, ldap.roots)
 	appServer := httptest.NewServer(apiRouter(t, srv))
 	t.Cleanup(appServer.Close)
 

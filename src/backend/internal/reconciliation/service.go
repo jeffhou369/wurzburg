@@ -69,9 +69,10 @@ type observation struct {
 
 // vrfWork 是單一 VRF 讀取設定在本輪的待處理資料。
 type vrfWork struct {
-	vrfConfigID int64
-	switchID    int64
-	vrfName     string
+	extraSources map[string][]observation
+	vrfConfigID  int64
+	switchID     int64
+	vrfName      string
 	// rows 每個 IP 一筆（同 IP 多筆時取 MAC 最小者），依 IP 數值排序，使處理順序固定。
 	rows []observation
 	// extras 記錄同一 VRF 內同一 IP 出現的其他不同 MAC（arp_sightings 每 VRF 每 IP 只存一筆，
@@ -90,6 +91,7 @@ type roundPlan struct {
 
 // roundState 累積各 VRF 交易「成功提交」後的結果，供第二階段逐 IP 決策使用。
 type roundState struct {
+	sources  map[int64][]conflictSource
 	observed map[int64]bool             // 本輪有被看到的 IP 紀錄
 	removed  map[int64]bool             // 本輪因超過寬限而被移除觀測的 IP 紀錄
 	extras   map[string]map[string]bool // ip -> 同 VRF 內重複出現的其他 MAC
@@ -98,6 +100,7 @@ type roundState struct {
 
 // vrfResult 是單一 VRF 交易提交後回報的受影響 IP 紀錄。
 type vrfResult struct {
+	sources  map[int64][]conflictSource
 	observed []int64
 	removed  []int64
 }
@@ -126,12 +129,26 @@ func (s *Service) ReconcileObservations(ctx context.Context, outputs []*interfac
 		failedSet[id] = true
 	}
 
+	// 整併包含多筆獨立的 IP 交易。固定此輪的有效讀取來源直到逐 IP 決策完成，
+	// 避免用晚到的舊來源挑選首見 MAC，或將已停用的來源重新判為在線。
+	if len(outputs) == 0 {
+		return nil
+	}
+	guard, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = guard.Rollback() }()
+	outputs, err = currentOutputs(ctx, guard, outputs)
+	if err != nil {
+		return err
+	}
 	plan := buildPlan(outputs, failedSet)
 	if len(plan.works) == 0 {
 		return nil
 	}
 
-	state := &roundState{
+	state := &roundState{sources: make(map[int64][]conflictSource),
 		observed: make(map[int64]bool),
 		removed:  make(map[int64]bool),
 		extras:   make(map[string]map[string]bool),
@@ -149,6 +166,10 @@ func (s *Service) ReconcileObservations(ctx context.Context, outputs []*interfac
 		if err != nil {
 			errs = append(errs, fmt.Errorf("VRF 讀取設定 %d 整併失敗: %w", w.vrfConfigID, err))
 			continue
+		}
+
+		for id, list := range res.sources {
+			state.sources[id] = append(state.sources[id], list...)
 		}
 		for _, id := range res.observed {
 			state.observed[id] = true
@@ -181,6 +202,53 @@ func (s *Service) ReconcileObservations(ctx context.Context, outputs []*interfac
 	return errors.Join(errs...)
 }
 
+// currentOutputs 以共用鎖保護讀取設定，所有資料庫寫入仍由既有的逐 VRF 交易負責。
+func currentOutputs(ctx context.Context, guard *sql.Tx, outputs []*interfaces.PollOutput) ([]*interfaces.PollOutput, error) {
+	var ids []int64
+	for _, out := range outputs {
+		if out != nil {
+			ids = append(ids, out.VRFConfigID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var locked int
+	if err := guard.QueryRowContext(ctx, `SELECT id FROM poll_config_guard WHERE id=1 LOCK IN SHARE MODE`).Scan(&locked); err != nil {
+		return nil, err
+	}
+	rows, err := guard.QueryContext(ctx, `SELECT s.id,v.id,v.config_revision FROM switches s JOIN vrf_read_configs v ON s.id=v.switch_id
+ WHERE s.enabled=TRUE AND v.enabled=TRUE AND v.id IN (`+sqlutil.Placeholders(len(ids))+`) ORDER BY s.id,v.id`, sqlutil.Args(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	type source struct{ sw, rev int64 }
+	active := make(map[int64]source)
+	for rows.Next() {
+		var vrf int64
+		var cfg source
+		if err := rows.Scan(&cfg.sw, &vrf, &cfg.rev); err != nil {
+			return nil, err
+		}
+		active[vrf] = cfg
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	valid := make([]*interfaces.PollOutput, 0, len(outputs))
+	for _, out := range outputs {
+		if out == nil {
+			continue
+		}
+		cfg, ok := active[out.VRFConfigID]
+		if ok && cfg.sw == out.SwitchID && (out.ConfigRevision == 0 || out.ConfigRevision == cfg.rev) {
+			valid = append(valid, out)
+		}
+	}
+	return valid, nil
+}
+
 // buildPlan 把 outputs 整理成與順序無關的本輪資料：
 // 略過 nil 與讀取失敗的 VRF、同 VRFConfigID 的輸出合併、IPv4 與 MAC 正規化、同 VRF 內同 IP 去重。
 func buildPlan(outputs []*interfaces.PollOutput, failed map[int64]bool) *roundPlan {
@@ -197,10 +265,11 @@ func buildPlan(outputs []*interfaces.PollOutput, failed map[int64]bool) *roundPl
 		rw, ok := merged[out.VRFConfigID]
 		if !ok {
 			rw = &rawWork{work: &vrfWork{
-				vrfConfigID: out.VRFConfigID,
-				switchID:    out.SwitchID,
-				vrfName:     out.VRFName,
-				extras:      make(map[string][]string),
+				extraSources: make(map[string][]observation),
+				vrfConfigID:  out.VRFConfigID,
+				switchID:     out.SwitchID,
+				vrfName:      out.VRFName,
+				extras:       make(map[string][]string),
 			}}
 			merged[out.VRFConfigID] = rw
 			ids = append(ids, out.VRFConfigID)
@@ -270,6 +339,7 @@ func buildPlan(outputs []*interfaces.PollOutput, failed map[int64]bool) *roundPl
 				if o.mac == best.mac {
 					continue
 				}
+				w.extraSources[ip] = append(w.extraSources[ip], o)
 				set[o.mac] = true
 				if !containsString(w.extras[ip], o.mac) {
 					w.extras[ip] = append(w.extras[ip], o.mac)
@@ -322,14 +392,14 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 		return res, fmt.Errorf("準備事件新增語句失敗: %w", err)
 	}
 	defer func() { _ = insEvtStmt.Close() }()
-	upsertSightStmt, err := tx.PrepareContext(ctx, `INSERT INTO arp_sightings (ip_record_id, vrf_config_id, switch_id, vrf_name, mac_address, if_index, if_name, arp_type, last_seen_at, missed_rounds, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) ON DUPLICATE KEY UPDATE mac_address = VALUES(mac_address), if_index = VALUES(if_index), if_name = VALUES(if_name), arp_type = VALUES(arp_type), last_seen_at = VALUES(last_seen_at), missed_rounds = 0, updated_at = VALUES(updated_at)`)
+	upsertSightStmt, err := tx.PrepareContext(ctx, `INSERT INTO arp_sightings (ip_record_id, vrf_config_id, switch_id, vrf_name, mac_address, if_index, if_name, arp_type, last_seen_at, missed_rounds, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) ON DUPLICATE KEY UPDATE created_at=IF(mac_address=VALUES(mac_address) AND if_name=VALUES(if_name),created_at,VALUES(created_at)), mac_address = VALUES(mac_address), vrf_name=VALUES(vrf_name), if_index = VALUES(if_index), if_name = VALUES(if_name), arp_type = VALUES(arp_type), last_seen_at = VALUES(last_seen_at), missed_rounds = 0, updated_at = VALUES(updated_at)`)
 	if err != nil {
 		return res, fmt.Errorf("準備觀測寫入語句失敗: %w", err)
 	}
 	defer func() { _ = upsertSightStmt.Close() }()
 	undetStmt, err := tx.PrepareContext(ctx, `INSERT INTO undetermined_prefixes (ip_address, mac_address, switch_id, vrf_name, if_name, last_seen_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE mac_address = VALUES(mac_address), last_seen_at = VALUES(last_seen_at), if_name = VALUES(if_name)`)
+		ON DUPLICATE KEY UPDATE switch_id=VALUES(switch_id),vrf_name=VALUES(vrf_name),mac_address = VALUES(mac_address), last_seen_at = VALUES(last_seen_at), if_name = VALUES(if_name)`)
 	if err != nil {
 		return res, fmt.Errorf("準備未定前綴寫入語句失敗: %w", err)
 	}
@@ -337,10 +407,14 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 
 	// 1. 以鎖內快照判定每個位址的歸屬與資格。
 	var eligible []target
+	var knownIPs []string
 	for _, row := range w.rows {
 		r, err := snap.ResolveIP(row.ip)
 		if err != nil {
 			return res, err
+		}
+		if r.SubnetID != 0 {
+			knownIPs = append(knownIPs, row.ip)
 		}
 		if !r.ShouldHaveRecord {
 			// 未落在任何已知網段 -> 記入未定前綴清單（閘道、排除範圍、未納管網段內的位址不記）
@@ -359,7 +433,7 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 	for i, t := range eligible {
 		eligibleIPs[i] = t.obs.ip
 	}
-	for _, chunk := range sqlutil.Chunk(eligibleIPs, sqlChunkSize) {
+	for _, chunk := range sqlutil.Chunk(knownIPs, sqlChunkSize) {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM undetermined_prefixes WHERE ip_address IN (`+sqlutil.Placeholders(len(chunk))+`)`, sqlutil.Args(chunk)...); err != nil {
 			return res, fmt.Errorf("清除未定前綴失敗: %w", err)
 		}
@@ -367,19 +441,22 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 
 	// 3. 查出既有的 IP 紀錄。既有位址依 ID 遞增處理，新位址排在其後，使加鎖次序固定。
 	existing := make(map[string]int64, len(eligible))
+	oldSubnet := make(map[int64]int64, len(eligible))
 	for _, chunk := range sqlutil.Chunk(eligibleIPs, sqlChunkSize) {
-		rows, err := tx.QueryContext(ctx, `SELECT id, ip_address FROM ip_records WHERE ip_address IN (`+sqlutil.Placeholders(len(chunk))+`)`, sqlutil.Args(chunk)...)
+		rows, err := tx.QueryContext(ctx, `SELECT id, ip_address,subnet_id FROM ip_records WHERE ip_address IN (`+sqlutil.Placeholders(len(chunk))+`)`, sqlutil.Args(chunk)...)
 		if err != nil {
 			return res, fmt.Errorf("查詢既有 IP 紀錄失敗: %w", err)
 		}
 		for rows.Next() {
 			var id int64
 			var ip string
-			if err := rows.Scan(&id, &ip); err != nil {
+			var subnet int64
+			if err := rows.Scan(&id, &ip, &subnet); err != nil {
 				_ = rows.Close()
 				return res, fmt.Errorf("讀取既有 IP 紀錄失敗: %w", err)
 			}
 			existing[ip] = id
+			oldSubnet[id] = subnet
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -402,6 +479,11 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 	ordered := append(known, fresh...)
 
 	// 4. 建立新位址並寫入觀測。
+	previous, err := readPreviousSources(ctx, tx, w.vrfConfigID)
+	if err != nil {
+		return res, err
+	}
+	res.sources = make(map[int64][]conflictSource)
 	seen := make(map[int64]bool, len(ordered))
 	for _, t := range ordered {
 		if t.isNew {
@@ -426,6 +508,17 @@ func (s *Service) applyVRF(ctx context.Context, w *vrfWork, plan *roundPlan, gra
 			if _, err := insEvtStmt.ExecContext(ctx, t.id, t.obs.ip, "first_seen", fmt.Sprintf("首次於交換器看到此位址 (MAC: %s, 介面: %s)", adopted, winner.ifName), now); err != nil {
 				return res, fmt.Errorf("寫入首見事件 %s 失敗: %w", t.obs.ip, err)
 			}
+		}
+		if !t.isNew && oldSubnet[t.id] != t.subnetID {
+			if _, err := tx.ExecContext(ctx, `UPDATE ip_records SET subnet_id=? WHERE id=?`, t.subnetID, t.id); err != nil {
+				return res, err
+			}
+		}
+		if prev, ok := previous[t.id]; ok && (prev.mac != t.obs.mac || prev.ifName != t.obs.ifName) {
+			res.sources[t.id] = append(res.sources[t.id], prev)
+		}
+		for _, extra := range w.extraSources[t.obs.ip] {
+			res.sources[t.id] = append(res.sources[t.id], conflictSource{vrf: w.vrfConfigID, sw: w.switchID, vrfName: w.vrfName, ifName: extra.ifName, mac: extra.mac, first: now, last: now})
 		}
 		if _, err := upsertSightStmt.ExecContext(ctx, t.id, w.vrfConfigID, w.switchID, w.vrfName, t.obs.mac, t.obs.ifIndex, t.obs.ifName, t.obs.arpType, now, now, now); err != nil {
 			return res, fmt.Errorf("寫入 ARP 觀測 %s 失敗: %w", t.obs.ip, err)
@@ -642,7 +735,7 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 		return fmt.Errorf("準備事件新增語句失敗: %w", err)
 	}
 	defer func() { _ = insEvtStmt.Close() }()
-	setOfflineStmt, err := tx.PrepareContext(ctx, `UPDATE ip_records SET presence = 'offline', updated_at = ? WHERE id = ?`)
+	setOfflineStmt, err := tx.PrepareContext(ctx, `UPDATE ip_records SET presence = 'offline', offline_since=?, updated_at = ? WHERE id = ?`)
 	if err != nil {
 		return fmt.Errorf("準備離線更新語句失敗: %w", err)
 	}
@@ -654,7 +747,7 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 	defer func() { _ = adoptStmt.Close() }()
 	upsertConflictStmt, err := tx.PrepareContext(ctx, `INSERT INTO ip_conflicts (ip_record_id, ip_address, adopted_mac, conflict_macs, status, first_detected_at, last_detected_at, created_at, updated_at)
 		VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)
-		ON DUPLICATE KEY UPDATE adopted_mac = VALUES(adopted_mac), conflict_macs = VALUES(conflict_macs), last_detected_at = VALUES(last_detected_at), updated_at = VALUES(updated_at)`)
+		ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id),adopted_mac = VALUES(adopted_mac), conflict_macs = VALUES(conflict_macs), last_detected_at = VALUES(last_detected_at), updated_at = VALUES(updated_at)`)
 	if err != nil {
 		return fmt.Errorf("準備衝突寫入語句失敗: %w", err)
 	}
@@ -673,19 +766,19 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 	// 本輪有被看到的 IP：一次更新為在線並刷新最後看到時間。
 	var observedIDs []int64
 	for _, r := range records {
-		if st.observed[r.id] {
+		if st.observed[r.id] && len(sightMACs[r.id]) > 0 {
 			observedIDs = append(observedIDs, r.id)
 		}
 	}
 	for _, chunk := range sqlutil.Chunk(observedIDs, sqlChunkSize) {
 		args := append([]any{now, now}, sqlutil.Args(chunk)...)
-		if _, err := tx.ExecContext(ctx, `UPDATE ip_records SET presence = 'online', last_seen_at = ?, updated_at = ? WHERE id IN (`+sqlutil.Placeholders(len(chunk))+`)`, args...); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE ip_records SET presence = 'online', offline_since=NULL,last_seen_at = ?, updated_at = ? WHERE id IN (`+sqlutil.Placeholders(len(chunk))+`)`, args...); err != nil {
 			return fmt.Errorf("更新在線狀態失敗: %w", err)
 		}
 	}
 
 	for _, r := range records {
-		observed := st.observed[r.id]
+		observed := st.observed[r.id] && len(sightMACs[r.id]) > 0
 
 		// MAC 集合 S：剩餘觀測加上本輪同 VRF 內重複出現的其他 MAC。
 		macSet := make(map[string]bool, len(sightMACs[r.id])+2)
@@ -707,7 +800,7 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 				}
 			}
 		} else if len(sightMACs[r.id]) == 0 && r.presence == "online" {
-			if _, err := setOfflineStmt.ExecContext(ctx, now, r.id); err != nil {
+			if _, err := setOfflineStmt.ExecContext(ctx, now, now, r.id); err != nil {
 				return fmt.Errorf("更新離線狀態 %s 失敗: %w", r.ip, err)
 			}
 			if _, err := insEvtStmt.ExecContext(ctx, r.id, r.ip, "offline", "所有來源均已超時未見，狀態轉為離線", now); err != nil {
@@ -753,10 +846,15 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 			if err != nil {
 				return fmt.Errorf("序列化衝突 MAC %s 失敗: %w", r.ip, err)
 			}
-			if _, err := upsertConflictStmt.ExecContext(ctx, r.id, r.ip, adopted, string(macJSON), now, now, now, now); err != nil {
+			result, err := upsertConflictStmt.ExecContext(ctx, r.id, r.ip, adopted, string(macJSON), now, now, now, now)
+			if err != nil {
 				return fmt.Errorf("寫入衝突 %s 失敗: %w", r.ip, err)
 			}
-			return nil
+			cid, err := result.LastInsertId()
+			if err != nil {
+				return err
+			}
+			return saveConflictSources(ctx, tx, cid, r.id, st.sources[r.id])
 		}
 
 		switch {

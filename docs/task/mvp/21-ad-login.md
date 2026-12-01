@@ -37,6 +37,10 @@ Blocked by: 07
 - 支援繫結搜尋特定 `memberOf` 群組驗證，登入時自動擷取 `mail` 與 `displayName`。
 - 前端 `auth-settings.component.ts` 提供 AD 表單與即時測試連線按鈕。
 
+### 2026-12-01 第 33 張逐卡核對
+
+`settings.yaml` 的 AD 驗證來源與設定測試已註明加密傳輸。第 43 張 C 檢查 LDAPS／StartTLS、群組 DN 的等值比對及切換來源時的帳號識別；`TestADGroupAndTransportPolicy` 涵蓋政策。端到端採 AD 形狀的 OpenLDAP。
+
 ## 參考
 
 - 開發規格第 5 節

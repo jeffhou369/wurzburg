@@ -4,6 +4,9 @@
  * 分頁按鈕文字共用 SHELL_TEXT.pagination。
  */
 export const NOTIFICATIONS_TEXT = {
+  deliveryPending: '投遞結果待核對',
+  loadFailed: '無法讀取通知資料。',
+  retry: '重新載入',
   title: '通知紀錄',
   subtitle: '檢視未登記彙整、每週總表與到期催認之 SMTP 寄送結果與去重狀態',
   tabs: {
@@ -11,6 +14,7 @@ export const NOTIFICATIONS_TEXT = {
     states: '去重通知狀態',
   },
   logs: {
+    tableRegion: '寄送紀錄表格，可水平捲動',
     statusFilter: '狀態篩選：',
     statusOptions: {
       all: '全部狀態',
@@ -39,6 +43,7 @@ export const NOTIFICATIONS_TEXT = {
     },
   },
   states: {
+    tableRegion: '去重通知狀態表格，可水平捲動',
     loading: '正在載入通知去重狀態...',
     empty: {
       title: '尚無已通知狀態',
@@ -52,6 +57,8 @@ export const NOTIFICATIONS_TEXT = {
       actions: '操作',
     },
     reset: '重設狀態',
+    retryDelivery: '已核對未寄達，重新排程',
+    confirmSent: '已核對寄達',
     resetting: '重設中...',
     resetDone: '已重設去重狀態',
     resetDoneDetail: (dedupKey: string) => `${dedupKey} 下次將重新納入通知`,

@@ -511,6 +511,52 @@ func TestMailerAndNotificationsE2E(t *testing.T) {
 			t.Fatalf("清除過期通知紀錄失敗: deleted=%d err=%v", deleted, err)
 		}
 	})
+	t.Run("ExpiryDispatchFailureRecovery", func(t *testing.T) {
+		// 此案例自行建立到期資料，亦可單獨執行。
+		exp := time.Date(2031, 4, 15, 0, 0, 0, 0, loc).UTC()
+		clk.Set(exp.AddDate(0, 0, -14))
+		seeder.SeedIPRecord("10.20.99.9", "02:00:00:00:00:99", subID, &testutil.IPRecordSeedOpts{Presence: "online", Registration: "registered", OwnerUserID: &user1ID, OwnerMail: "recovery@example.test", ExpiresAt: &exp})
+		fm.Reset()
+		fm.failNext = true
+		if _, err := notifSvc.RunExpiryReminders(ctx); err != nil {
+			t.Fatal(err)
+		}
+		fm.Reset()
+		clk.Set(exp)
+		if _, err := db.Exec(`CREATE TRIGGER fail_expiry_result BEFORE UPDATE ON notification_states FOR EACH ROW BEGIN IF NEW.is_notified AND OLD.delivery_pending THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic failure'; END IF; END`); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := notifSvc.RunExpiryReminders(ctx); err == nil || n != 0 || fm.Count() != 1 {
+			t.Fatalf("去重寫入失敗應回報，寄送數 %d、紀錄 %d、錯誤 %v", fm.Count(), n, err)
+		}
+		if _, err := db.Exec("DROP TRIGGER fail_expiry_result"); err != nil {
+			t.Fatal(err)
+		}
+		var pending bool
+		if err := db.QueryRow("SELECT delivery_pending FROM notification_states WHERE dedup_key=?", "expiry|10.20.99.9|2031-04-15|1").Scan(&pending); err != nil || !pending {
+			t.Fatalf("跨輪後應保留第一輪待核對狀態：%v", err)
+		}
+		if _, err := notifSvc.RunExpiryReminders(ctx); err != nil || fm.Count() != 1 {
+			t.Fatalf("結果未確認前不可再次寄送：%v", err)
+		}
+		key := "expiry|10.20.99.9|2031-04-15|1"
+		resolve := func(action string, want int) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, testutil.NewAuthRequest(http.MethodPost, "/api/v1/notifications/states/"+url.PathEscape(key)+"/reset", map[string]any{"action": action}, adminID, "admin", "admin"))
+			if w.Code != want {
+				t.Fatalf("核對催認輪次得到 %d，預期 %d：%s", w.Code, want, w.Body.String())
+			}
+		}
+		resolve("confirmed_sent", 409)
+		clk.Set(exp.Add(4 * time.Minute))
+		resolve("confirmed_sent", 204)
+		var notified bool
+		if err := db.QueryRow("SELECT is_notified,delivery_pending FROM notification_states WHERE dedup_key=?", key).Scan(&notified, &pending); err != nil || !notified || pending {
+			t.Fatalf("已核對寄達未生效：%v", err)
+		}
+
+	})
+
 }
 
 type sqlNullCheck struct {
