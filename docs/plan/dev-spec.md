@@ -303,6 +303,7 @@ Würzburg 是內部用的 IPv4 管理系統。它定時讀取交換器的 ARP ta
 | --- | --- | --- |
 | 架構 | 後端 | Go（ADR 0010）。排程器與 Web 在同一個行程。 |
 | 架構 | 容器 | `app`：Go 執行檔，提供 API、排程器與前端靜態檔。`db`：MariaDB，只在內部網路，使用具名 volume。選用的 `nginx` 做 HTTPS。 |
+| 部署 | 發布映像 | Compose 預設拉取 `logicalis.azurecr.io/wurzburg/web:v0.1.0`。維運可用 `WURZBURG_IMAGE` 指定其他標籤或摘要。 |
 | 架構 | 前後端介面 | REST 加 JSON，以一份 OpenAPI 描述檔為契約。 |
 | 架構 | 倉庫配置 | 單一倉庫：`src/backend`、`src/frontend`、`infra/`（Compose 與 Nginx 範例）。 |
 | 資料 | 資料庫結構變更 | 有版本編號的 SQL 檔，`app` 啟動時自動套用。 |

@@ -26,10 +26,12 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
 
 ## 2. 啟用 HTTPS
 
-使用兩份 Compose 設定檔啟動服務：
+請從儲存庫根目錄操作。HTTPS 沿用主設定檔的 ACR 映像與 `infra/.env` 中的 `WURZBURG_IMAGE`，預設為 `logicalis.azurecr.io/wurzburg/web:v0.1.0`。具拉取權限的 Azure CLI 使用者登入後，下載並啟動三個服務。
 
 ```sh
-docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
+az acr login --name logicalis
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
 ```
 
 啟用後的效果：
@@ -43,6 +45,6 @@ docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml up 
 ## 3. 停用並切回預設 HTTP
 
 ```sh
-docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml down
-docker compose -f infra/docker-compose.yml up -d
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml down
+docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
 ```

@@ -1,6 +1,7 @@
 # 選用之 HTTPS / TLS 反向代理 Compose 覆寫設定
 # 使用方式：
-#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
 #
 # 啟用後：
 #   - app 不再直接對主機開放 8080 埠，所有連線必須經過 nginx。

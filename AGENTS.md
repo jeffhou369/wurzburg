@@ -48,11 +48,14 @@ npx ng test --watch=false --browsers=ChromeHeadless --include=src/app/app.spec.t
 test/browser/run.sh
 ```
 
-**容器建置與啟動：**
+**部署發布映像（已設定 infra/.env 且具備 ACR 拉取權限）：**
 ```sh
-docker build -t wurzburg:dev .
-docker compose -f infra/docker-compose.yml up -d --no-build
+az acr login --name logicalis
+docker compose --env-file infra/.env -f infra/docker-compose.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
 ```
+
+正式部署預設使用 `logicalis.azurecr.io/wurzburg/web:v0.1.0`；`WURZBURG_IMAGE` 可覆寫完整映像名稱。開發者仍可在乾淨的原始碼目錄執行 `docker build -t wurzburg:dev .`，再以 `WURZBURG_IMAGE=wurzburg:dev docker compose --env-file infra/.env -f infra/docker-compose.yml up -d` 啟動本機映像。
 
 **CI（`.github/workflows/code-quality.yml`）：** 對 `main` 的 PR 與推送會執行下列檢查，`Code Quality gate` 只有在全部通過（或因子系統不存在而略過）時才會通過：
 

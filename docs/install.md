@@ -57,7 +57,7 @@
 
 1. 取得儲存庫並進入 `infra/` 目錄：
    ```sh
-   git clone <儲存庫網址> wurzburg
+   git clone https://github.com/jeffhou369/wurzburg.git wurzburg
    cd wurzburg/infra
    cp .env.example .env
    ```
@@ -67,10 +67,11 @@
    openssl rand -hex 32
    ```
 
-3. 編輯 `infra/.env`，依照環境需求填入以下環境變數：
+3. 編輯剛建立的 `.env`，依照環境需求填入以下環境變數：
 
 | 環境變數名稱 | 說明 | 是否必填 | 預設值 |
 | --- | --- | --- | --- |
+| `WURZBURG_IMAGE` | Compose 使用的應用程式映像，可指定版本標籤或完整 digest | 選填 | `logicalis.azurecr.io/wurzburg/web:v0.1.0` |
 | `WURZBURG_SECRET_KEY` | 用於 AES-256-GCM 加密儲存資料庫內 SNMP/AD/RADIUS/SMTP 機敏密碼之金鑰（建議 32 位元組以上或 64 字元 Hex） | **必填** | 無（空字串將無法儲存任何 Secret） |
 | `WURZBURG_ADMIN_USERNAME` | 首次啟動時自動建立的第一位系統管理員帳號（資料庫已有系統管理員後此變數即不再生效） | 首次必填 | 無 |
 | `WURZBURG_ADMIN_PASSWORD` | 第一位系統管理員之初始密碼（須至少 12 個字元；**首次登入改完密碼後請自 `.env` 移除**） | 首次必填 | 無 |
@@ -84,21 +85,44 @@
 | `WURZBURG_ENV` | 執行環境模式（`production` 或 `development`） | 選填 | `production` |
 | `WURZBURG_TRUSTED_PROXIES` | 可信任的反向代理位址（IPv4 或 CIDR，逗號分隔）。只有直接連線來源在清單內時，才採信 `X-Real-IP`／`X-Forwarded-For` 作為客戶端 IP（登入限流與稽核紀錄使用）。**不要設成園區網段或 `0.0.0.0/0`**，否則任何人都能偽造來源 IP。使用本專案的 HTTPS 覆寫檔時會自動設定，不需手動填寫；格式錯誤時程式拒絕啟動 | 選填 | 空白（不信任任何代理） |
 
-### 2.3 建置與啟動容器
+### 2.3 從 Azure Container Registry 啟動
 
-請回到儲存庫根目錄執行建置並啟動服務（注意：`infra/docker-compose.yml` 已設定 `name: wurzburg` 確保隔離性）：
+應用程式映像位於 `logicalis.azurecr.io/wurzburg/web`，提供 `linux/amd64` 與 `linux/arm64`。使用具有該儲存庫拉取權限的身分登入。以下指令適用於已執行 `az login` 的 Azure CLI 使用者；已設定 Docker 登入 ACR 的主機可直接執行 Compose 指令。
 
 ```sh
 cd ..
-docker build -t wurzburg:dev .
-docker compose -f infra/docker-compose.yml --env-file infra/.env up -d --no-build
+az acr login --name logicalis
+docker compose --env-file infra/.env -f infra/docker-compose.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
+docker compose --env-file infra/.env -f infra/docker-compose.yml ps
 ```
 
-確認服務狀態皆為健康（`healthy` / `running`）：
+預設標籤為 `v0.1.0`。若要追蹤 `latest`，在 `infra/.env` 將 `WURZBURG_IMAGE` 設為 `logicalis.azurecr.io/wurzburg/web:latest`。若要固定本次發布的多平台映像內容，可使用以下設定。
+
+```env
+WURZBURG_IMAGE=logicalis.azurecr.io/wurzburg/web@sha256:1565124697028ecd7048d591f3ed50fe0bdafcaa345576c479c279f094ecadae
+```
+
+### 2.4 維護者重建發布映像
+
+從儲存庫根目錄指定已核定的 Git 標籤。下列指令從該標籤取出 Dockerfile 與原始碼，使用支援 Linux AMD64、ARM64 的 Buildx 建置器，將同一份多平台映像推送到兩個標籤。發布身分需要 `wurzburg/web` 的推送權限。
 
 ```sh
-docker compose -f infra/docker-compose.yml ps
+version=v0.1.0
+image=logicalis.azurecr.io/wurzburg/web
+revision=$(git rev-parse "${version}^{commit}")
+az acr login --name logicalis
+git archive "$version" Dockerfile src/backend src/frontend | docker buildx build \
+  --platform linux/amd64,linux/arm64 --pull --no-cache-filter backend-builder \
+  --label "org.opencontainers.image.revision=$revision" \
+  --label "org.opencontainers.image.version=$version" \
+  --label org.opencontainers.image.source=https://github.com/jeffhou369/wurzburg \
+  -t "$image:$version" -t "$image:latest" --push -
+docker buildx imagetools inspect "$image:$version"
+docker buildx imagetools inspect "$image:latest"
 ```
+
+兩次 inspect 顯示的頂層 Digest 應相同，且平台清單應包含 `linux/amd64` 與 `linux/arm64`。
 
 ---
 
@@ -132,7 +156,8 @@ docker compose -f infra/docker-compose.yml ps
 請將組織核發之憑證與私鑰放置於 `infra/certs/`（`wurzburg.crt` 與 `wurzburg.key`），並搭配選用的 Nginx Compose 疊加設定啟動：
 
 ```sh
-docker compose -f infra/docker-compose.yml -f infra/docker-compose.https.yml --env-file infra/.env up -d
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
 ```
 
 詳細憑證製作與埠號調整參數請見 [infra/HTTPS-README.md](../infra/HTTPS-README.md)。
@@ -186,15 +211,14 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 ### 7.4 系統升級步驟
 
 1. 依部署環境的維運政策決定是否先備份虛擬機或資料 volume，方式見第 6 節。
-2. 拉取新版程式碼或新版本映像檔：
+2. 在 `infra/.env` 將 `WURZBURG_IMAGE` 改為要部署的完整映像名稱與版本。採用 `latest` 的園區仍須主動拉取更新。
+3. 從儲存庫根目錄下載並套用映像。保留既有資料 volume，應用程式啟動時會自動套用資料庫遷移。
    ```sh
-   git pull
-   docker build -t wurzburg:dev .
+   docker compose --env-file infra/.env -f infra/docker-compose.yml pull app
+   docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
+   docker compose --env-file infra/.env -f infra/docker-compose.yml ps
    ```
-3. 重新建立並啟動容器（系統啟動時會自動套用新版本的資料庫遷移檔）：
-   ```sh
-   docker compose -f infra/docker-compose.yml --env-file infra/.env up -d --no-build
-   ```
+   啟用 HTTPS 的園區請沿用第 4 節的兩份 Compose 設定檔執行升級。
 
 ---
 

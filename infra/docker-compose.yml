@@ -22,10 +22,7 @@ services:
       start_period: 15s
 
   app:
-    image: wurzburg:dev
-    build:
-      context: ..
-      dockerfile: Dockerfile
+    image: ${WURZBURG_IMAGE:-logicalis.azurecr.io/wurzburg/web:v0.1.0}
     container_name: wurzburg-app
     restart: unless-stopped
     depends_on:

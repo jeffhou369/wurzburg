@@ -39,17 +39,19 @@ WURZBURG_ADMIN_USERNAME=admin
 WURZBURG_ADMIN_PASSWORD=YourStrongInitialPassword123!
 ```
 
-### 2. 建置並啟動服務
+### 2. 從 ACR 下載映像並啟動服務
+
+Compose 預設使用 `logicalis.azurecr.io/wurzburg/web:v0.1.0`，Docker 會依主機選用 Linux AMD64 或 ARM64。部署帳號需要此 ACR 儲存庫的拉取權限。已用 Azure CLI 登入的主機可執行以下指令。
 
 ```sh
 # 從前一步的 infra 目錄回到專案根目錄
 cd ..
-# 建置容器映像檔
-docker build -t wurzburg:dev .
-
-# 啟動 MariaDB 資料庫與 Würzburg 應用程式
-docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --no-build
+az acr login --name logicalis
+docker compose --env-file infra/.env -f infra/docker-compose.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
 ```
+
+若要追蹤最新的已發布映像，在 `infra/.env` 設定 `WURZBURG_IMAGE=logicalis.azurecr.io/wurzburg/web:latest`，再執行相同的 `pull` 與 `up -d`。[安裝與升級說明](docs/install.md)
 
 ### 3. 登入並走完設定精靈
 
@@ -72,7 +74,8 @@ docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --no-buil
 系統預設以 HTTP 啟動。在非信任網路環境中，請掛載選用的 Nginx 容器終止 TLS，保護帳號密碼與機敏憑證：
 
 ```sh
-docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d --no-build
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
 ```
 
 詳細憑證準備與設定說明請參閱 [infra/HTTPS-README.md](infra/HTTPS-README.md)。
