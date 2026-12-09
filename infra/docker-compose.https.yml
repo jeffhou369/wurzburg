@@ -1,4 +1,8 @@
 # 選用之 HTTPS / TLS 反向代理 Compose 覆寫設定
+# 前置需求：
+#   - 需要 Docker Compose v2.24 以上版本（使用 !reset 移除 app 對主機開放的 8080 埠）。
+#   - 於啟用 SELinux 的主機（如 RHEL 9+），請將下方 nginx 的掛載旗標由 :ro 改為 :ro,Z。
+#
 # 使用方式：
 #   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
 #   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
@@ -6,8 +10,8 @@
 # 啟用後：
 #   - app 不再直接對主機開放 8080 埠，所有連線必須經過 nginx。
 #   - nginx 監聽 80（強制轉址 HTTPS）與 443（TLS 終止），並加上 X-Forwarded-Proto: https。
-#   - nginx 以固定位址連到 app，app 只採信這個位址送來的 X-Real-IP／X-Forwarded-For，
-#     讓登入限流與稽核紀錄看到實際的客戶端 IP。位址所在網段可用 WURZBURG_PROXY_SUBNET 調整，
+#   - nginx 以固定位址連到 app，app 只採信這個位址送來的 X-Real-IP／X-Forwarded-For／X-Forwarded-Proto，
+#     讓登入限流、稽核紀錄與 Cookie Secure 屬性正確運作。位址所在網段可用 WURZBURG_PROXY_SUBNET 調整，
 #     請避開園區內實際使用的網段。
 
 services:
@@ -16,26 +20,47 @@ services:
     expose:
       - "8080"
     environment:
+      # 注意：此處會覆寫 infra/.env 中的 WURZBURG_TRUSTED_PROXIES；
+      # 若 nginx 前面另設有負載平衡器，請在此覆寫檔改為包含 nginx 與前置代理之逗號分隔清單。
       WURZBURG_TRUSTED_PROXIES: ${WURZBURG_PROXY_NGINX_IP:-172.31.250.2}
     networks:
       - wurzburg-net
+      - wurzburg-db-net
       - wurzburg-proxy-net
 
   nginx:
-    image: nginx:1.27-alpine
+    # 鎖定 nginx:1.27-alpine 多架構 manifest list 摘要（支援 linux/amd64、linux/arm64）
+    image: nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
     container_name: wurzburg-nginx
     restart: unless-stopped
     depends_on:
-      - app
+      app:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     ports:
       - "${WURZBURG_HTTPS_HTTP_PORT:-80}:80"
       - "${WURZBURG_HTTPS_PORT:-443}:443"
     environment:
       WURZBURG_HTTPS_PORT: ${WURZBURG_HTTPS_PORT:-443}
     volumes:
+      # 於 RHEL 9+ SELinux 環境請將以下三個 :ro 改為 :ro,Z
       - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ${WURZBURG_TLS_CERT_PATH:-./certs/wurzburg.crt}:/etc/nginx/certs/wurzburg.crt:ro
       - ${WURZBURG_TLS_KEY_PATH:-./certs/wurzburg.key}:/etc/nginx/certs/wurzburg.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS --max-time 3 https://127.0.0.1:443/healthz -o /dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     networks:
       wurzburg-proxy-net:
         ipv4_address: ${WURZBURG_PROXY_NGINX_IP:-172.31.250.2}
