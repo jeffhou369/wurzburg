@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"log/slog"
+	"sync"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/accounts"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
@@ -39,6 +40,8 @@ type Modules struct {
 	Notifications *notifications.SchedulerTracker
 	// Maintenance 的 Tick 依時鐘觸發每日維護（自動清除）。
 	Maintenance *purge.MaintenanceScheduler
+
+	wg sync.WaitGroup
 }
 
 // Mount 建立所有業務功能模組並把路由掛載到 srv。
@@ -101,9 +104,45 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 }
 
 // StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢、通知排程與每日維護。
-// 各迴圈在 ctx 結束時停止。
+// 各迴圈在 ctx 結束時停止，可透過 Wait 等待全部背景任務安全收束。
 func (m *Modules) StartBackgroundLoops(ctx context.Context) {
-	go m.Scheduler.StartBackgroundLoop(ctx)
-	go m.Notifications.StartBackgroundLoop(ctx)
-	go m.Maintenance.StartBackgroundLoop(ctx)
+	var loops []func(context.Context)
+	if m.Scheduler != nil {
+		loops = append(loops, m.Scheduler.StartBackgroundLoop)
+	}
+	if m.Notifications != nil {
+		loops = append(loops, m.Notifications.StartBackgroundLoop)
+	}
+	if m.Maintenance != nil {
+		loops = append(loops, m.Maintenance.StartBackgroundLoop)
+	}
+	m.startLoops(ctx, loops...)
+}
+
+func (m *Modules) startLoops(ctx context.Context, loops ...func(context.Context)) {
+	for _, fn := range loops {
+		if fn == nil {
+			continue
+		}
+		m.wg.Add(1)
+		go func(loop func(context.Context)) {
+			defer m.wg.Done()
+			loop(ctx)
+		}(fn)
+	}
+}
+
+// Wait 等待所有已啟動之背景迴圈安全結束；若 ctx 先到期則回傳其錯誤。
+func (m *Modules) Wait(ctx context.Context) error {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.wg.Wait()
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }

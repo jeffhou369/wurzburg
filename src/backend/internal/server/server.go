@@ -85,9 +85,8 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	r.Use(clientIPMiddleware(s.cfg.TrustedProxies))
 	r.Use(middleware.Recoverer)
 
-	// 健康檢查端點（不需身分驗證，不含機敏資料）
+	// Liveness 健康檢查端點（不需身分驗證，不含機敏資料）
 	r.Get("/healthz", s.handleHealthz)
-	r.Get("/api/v1/health", s.handleDetailedHealth)
 
 	allowTestHeaders := s.cfg.AppEnv == "test"
 

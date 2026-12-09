@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +17,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/config"
 	"github.com/jeffhou369/wurzburg/backend/internal/database"
 	"github.com/jeffhou369/wurzburg/backend/internal/server"
+	"github.com/jeffhou369/wurzburg/backend/internal/tlsutil"
 	"github.com/jeffhou369/wurzburg/backend/migrations"
 )
 
@@ -79,37 +79,47 @@ func run() error {
 		"env", cfg.AppEnv,
 	)
 
+	// 啟動早期驗證園區額外 CA 憑證檔（若已設定），避免啟動後連線外部服務時才失敗
+	if err := tlsutil.ValidateExtraCAFile(cfg.ExtraCAFile); err != nil {
+		return fmt.Errorf("園區額外 CA 憑證設定無效: %w", err)
+	}
+	rootCAs, err := tlsutil.LoadRootCAs(cfg.ExtraCAFile)
+	if err != nil {
+		return fmt.Errorf("載入園區額外 CA 憑證失敗: %w", err)
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	clk := clock.NewRealClock()
 
-	var db *sql.DB
-	db, err = database.Connect(ctx, cfg.DSN())
+	// 啟動期以約 30 秒有限指數退避重試連線 MariaDB；逾時即 Fail-Fast 結束程序
+	db, err := database.ConnectWithRetry(ctx, cfg.DSN(), 30*time.Second)
 	if err != nil {
-		slog.Warn("目前無法連線至 MariaDB，稍後將於背景重試，伺服器先以降級模式啟動", "error", err)
-	} else {
-		defer func() { _ = db.Close() }()
-		if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
-			return fmt.Errorf("套用資料庫遷移失敗: %w", err)
-		}
-		if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
-			return fmt.Errorf("建立初始管理員失敗: %w", err)
-		}
+		return fmt.Errorf("無法連線至 MariaDB，拒絕啟動: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
+		return fmt.Errorf("套用資料庫遷移失敗: %w", err)
+	}
+	if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
+		return fmt.Errorf("建立初始管理員失敗: %w", err)
 	}
 
 	srv := server.New(cfg, db, clk)
-	modules := app.Mount(ctx, srv, db, clk)
-	if db != nil {
-		modules.StartBackgroundLoops(ctx)
-	}
+	modules := app.MountWithADRoots(ctx, srv, db, clk, rootCAs)
+
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	defer bgCancel()
+	modules.StartBackgroundLoops(bgCtx)
 
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           srv.Router(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -123,13 +133,22 @@ func run() error {
 
 	select {
 	case err := <-serverErr:
+		bgCancel()
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer waitCancel()
+		if waitErr := modules.Wait(waitCtx); waitErr != nil {
+			slog.Warn("等待背景迴圈收尾逾時", "error", waitErr)
+		}
 		return fmt.Errorf("HTTP 伺服器異常終止: %w", err)
 	case <-ctx.Done():
 		slog.Info("接收到停止信號，正在優雅關閉伺服器...")
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		bgCancel()
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer shutdownCancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("伺服器優雅關閉超時: %w", err)
+		httpErr := httpServer.Shutdown(shutdownCtx)
+		waitErr := modules.Wait(shutdownCtx)
+		if err := errors.Join(httpErr, waitErr); err != nil {
+			return fmt.Errorf("伺服器優雅關閉未完全完成: %w", err)
 		}
 		slog.Info("Würzburg 伺服器已正常停止")
 	}

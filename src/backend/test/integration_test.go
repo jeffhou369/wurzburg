@@ -45,15 +45,15 @@ func TestPrimarySeam_HealthEndpointsAndClock(t *testing.T) {
 		}
 	})
 
-	// 2. 測試 /api/v1/health 詳細健康檢查端點
+	// 2. 測試 /api/v1/health 詳細健康檢查端點（Readiness：未設定資料庫時應回 503 degraded）
 	t.Run("GET /api/v1/health 驗證時間與無機敏資訊洩漏", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
 		rec := httptest.NewRecorder()
 
 		router.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusOK {
-			t.Fatalf("預期狀態碼 200，實際取得: %d", rec.Code)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("未設定資料庫時預期狀態碼 503，實際取得: %d", rec.Code)
 		}
 
 		var resp server.HealthResponse
@@ -61,8 +61,11 @@ func TestPrimarySeam_HealthEndpointsAndClock(t *testing.T) {
 			t.Fatalf("解析 JSON 回應失敗: %v", err)
 		}
 
-		if resp.Status != "ok" {
-			t.Errorf("預期 status 為 ok，實際取得: %s", resp.Status)
+		if resp.Status != "degraded" {
+			t.Errorf("預期 status 為 degraded，實際取得: %s", resp.Status)
+		}
+		if resp.Database != "unconfigured" {
+			t.Errorf("預期 database 為 unconfigured，實際取得: %s", resp.Database)
 		}
 		if !resp.Timestamp.Equal(initialTime) {
 			t.Errorf("預期時間 %v，實際取得: %v", initialTime, resp.Timestamp)
@@ -78,6 +81,9 @@ func TestPrimarySeam_HealthEndpointsAndClock(t *testing.T) {
 		rec2 := httptest.NewRecorder()
 		router.ServeHTTP(rec2, req)
 
+		if rec2.Code != http.StatusServiceUnavailable {
+			t.Fatalf("第二次探測未設定資料庫時預期狀態碼 503，實際取得: %d", rec2.Code)
+		}
 		var resp2 server.HealthResponse
 		if err := json.NewDecoder(rec2.Body).Decode(&resp2); err != nil {
 			t.Fatalf("解析第二次回應失敗: %v", err)
