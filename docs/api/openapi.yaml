@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Würzburg IP 管理系統 API
-  version: 0.1.0
+  version: 0.2.0
   description: |
     Würzburg 內部 IPv4 管理系統 REST API 契約。
     所有時間欄位採用 UTC ISO-8601 格式，清單採用伺服端分頁，錯誤回應採用一致結構。

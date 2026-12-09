@@ -5,7 +5,7 @@
 ## 1. 共通慣例
 
 - **分頁、排序與篩選**：清單端點統一由伺服端負責分頁（`page`、`page_size`），回傳 `items` 與 `pagination`（`total_items`、`total_pages`）。IP 管理表與 Excel 匯出共用完全相同的篩選查詢參數。
-- **兩階段刪除保護**：凡會導致 IP 紀錄直接刪除的網段狀態變更、CIDR 修改或排除範圍建立，必須先呼叫 `/preview` 取得受影響筆數與 `preview_token`，再由前端提示確認後附帶 `preview_token` 執行變更。若確認期間資料筆數變動，後端回傳 `409 Conflict` 要求重新預覽。
+- **兩階段刪除保護**：凡會導致 IP 紀錄直接刪除的操作——包含網段狀態變更（`/state/preview`）、CIDR 修改（`/cidr/preview`）、手動網段刪除（`/delete/preview`）、排除範圍建立（`/exclusions/preview`）與排除範圍修改（`/exclusions/{exclusionId}/preview`）——必須先呼叫對應 `/preview` 端點取得受影響筆數與 `preview_token`，再由前端提示確認後附帶 `preview_token` 執行變更。若缺少憑證或確認期間資料筆數變動，後端一律回傳 `409 Conflict`（`preview_mismatch`）要求重新預覽。
 - **統一批次登記介面**：`register`、`confirm`、`release`、`reassign` 均接受 `ip_record_ids` 陣列或 `select_all_filtered: true` + `filter`，並回傳逐筆執行結果（`BatchActionResult`）；單筆操作即為陣列長度為 1 的特例。
 - **狀態表現**：`IPRecordSummary` 同時提供 `presence`、`registration`、`expiring_soon`、`has_conflict` 四個獨立欄位，前端依此組合文字標籤（如「在線 · 未登記」）。
 - **錯誤回應格式與狀態碼**：所有錯誤回應都是 `ErrorResponse`（`code`、`message`，422 時可帶 `fields`）。每個操作的 `responses` 都有 `default`，指向 `resources/common.yaml` 的共用 `Error` 回應；只有對呼叫端有特殊意義的錯誤才個別列出（例如兩階段確認的 409、登入鎖定的 423）。成功的狀態碼一律要明確列出，不可只靠 `default`。常見的錯誤狀態碼：

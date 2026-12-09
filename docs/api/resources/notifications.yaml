@@ -132,6 +132,9 @@ components:
           enum: [unregistered_digest, expiry_reminder]
         is_notified:
           type: boolean
+        delivery_pending:
+          type: boolean
+          description: 是否處於郵件已送交中繼但投遞狀態待核對（或尚在投遞保留期內）
         notified_at:
           type: string
           format: date-time

@@ -2,7 +2,7 @@ paths:
   healthz:
     get:
       tags: [Health]
-      summary: 基礎存活檢查
+      summary: 基礎 Liveness 檢查
       responses:
         '200':
           description: 正常
@@ -21,10 +21,16 @@ paths:
   api_health:
     get:
       tags: [Health]
-      summary: 詳細健康檢查（不含機敏資訊）
+      summary: 詳細健康檢查（Readiness，不含機敏資訊）
       responses:
         '200':
-          description: 正常
+          description: 正常（資料庫連線就緒）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: 降級（資料庫斷線或尚未設定）
           content:
             application/json:
               schema:
@@ -40,6 +46,8 @@ components:
       properties:
         status:
           type: string
+          enum: [ok, degraded]
+          description: 服務就緒狀態；資料庫連線正常時為 ok（HTTP 200），資料庫斷線或未設定時為 degraded（HTTP 503）
           example: ok
         timestamp:
           type: string
@@ -49,4 +57,5 @@ components:
           enum: [connected, disconnected, unconfigured]
         campus:
           type: string
+          description: 園區顯示名稱（優先自資料庫動態讀取最新設定，資料庫不可用時退回環境變數預設值）
           example: Würzburg

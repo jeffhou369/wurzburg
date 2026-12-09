@@ -120,6 +120,22 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: owner_me
+          in: query
+          schema:
+            type: boolean
+        - name: sort_by
+          in: query
+          schema:
+            type: string
+            enum: [ip_address, last_seen_at, expires_at, owner_username]
+            default: ip_address
+        - name: sort_dir
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: asc
       responses:
         '200':
           description: Excel 檔案串流
@@ -400,6 +416,39 @@ components:
               items:
                 $ref: '#/components/schemas/IPEvent'
 
+    BatchFilter:
+      type: object
+      description: 批次動作在 select_all_filtered 為 true 時套用之篩選條件（與 IP 紀錄清單查詢參數對齊）
+      properties:
+        search:
+          type: string
+        subnet_id:
+          type: integer
+          format: int64
+        switch_id:
+          type: integer
+          format: int64
+        presence:
+          type: string
+          enum: ['', online, offline]
+        registration:
+          type: string
+          enum: ['', unregistered, registered, expired]
+        expiring_soon:
+          type: boolean
+        pending_confirmation:
+          type: boolean
+        has_conflict:
+          type: boolean
+        owner_me:
+          type: boolean
+        sort_by:
+          type: string
+          enum: ['', ip_address, last_seen_at, expires_at, owner_username]
+        sort_dir:
+          type: string
+          enum: ['', asc, desc]
+
     BatchTargetSelector:
       type: object
       properties:
@@ -412,8 +461,7 @@ components:
           type: boolean
           default: false
         filter:
-          type: object
-          description: 當 select_all_filtered 為 true 時套用之篩選條件
+          $ref: '#/components/schemas/BatchFilter'
 
     RegisterActionRequest:
       allOf:
