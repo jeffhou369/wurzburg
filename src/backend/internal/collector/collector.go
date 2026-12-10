@@ -83,17 +83,51 @@ func (c *SNMPCollector) buildClient(ctx context.Context, input interfaces.VRFRea
 	return g, nil
 }
 
+// connectSNMP 管理這次 Connect 所建立的獨立連線。
+func connectSNMP(ctx context.Context, g *gosnmp.GoSNMP) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := g.Connect(); err != nil {
+		return nil, err
+	}
+
+	// Context 本身不會喚醒已送出請求的 UDP Read。只捕捉這次的連線，
+	// 回呼不讀寫 GoSNMP 欄位，也不會關閉別次讀取的連線。
+	conn := g.Conn
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		close(closed)
+	})
+	return func() {
+		if stop() {
+			_ = conn.Close()
+		} else {
+			<-closed
+		}
+	}, nil
+}
+
 // Collect 執行單筆 VRF 讀取設定的 SNMP 讀取。
-func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInput) (*interfaces.PollOutput, error) {
+func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInput) (output *interfaces.PollOutput, resultErr error) {
+	// 取消引發的連線關閉不是設備讀取失敗。
+	defer func() {
+		if err := ctx.Err(); err != nil {
+			output, resultErr = nil, err
+		}
+	}()
+
 	g, err := c.buildClient(ctx, input)
 	if err != nil {
 		return nil, &interfaces.CollectError{Class: interfaces.ErrClassAuthFailed, Summary: err.Error(), Cause: err}
 	}
 
-	if err := g.Connect(); err != nil {
+	closeConn, err := connectSNMP(ctx, g)
+	if err != nil {
 		return nil, classifyError(err)
 	}
-	defer func() { _ = g.Conn.Close() }()
+	defer closeConn()
 
 	ifNames := make(map[int64]string)
 	ifDescrs := make(map[int64]string)
@@ -108,6 +142,9 @@ func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInp
 		}
 		return nil
 	})
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if nameErr != nil || len(ifNames) == 0 {
 		err = g.BulkWalk(".1.3.6.1.2.1.2.2.1.2", func(pdu gosnmp.SnmpPDU) error {
 			idx := extractLastIndex(pdu.Name)
@@ -266,15 +303,22 @@ func (c *SNMPCollector) Collect(ctx context.Context, input interfaces.VRFReadInp
 }
 
 // CaptureWalk 將實機的原始 SNMP 回應轉存成標準 walk 格式文字，供日後實機驗證留存測試資料。
-func (c *SNMPCollector) CaptureWalk(ctx context.Context, input interfaces.VRFReadInput, w io.Writer) error {
+func (c *SNMPCollector) CaptureWalk(ctx context.Context, input interfaces.VRFReadInput, w io.Writer) (resultErr error) {
+	defer func() {
+		if err := ctx.Err(); err != nil {
+			resultErr = err
+		}
+	}()
+
 	g, err := c.buildClient(ctx, input)
 	if err != nil {
 		return err
 	}
-	if err := g.Connect(); err != nil {
+	closeConn, err := connectSNMP(ctx, g)
+	if err != nil {
 		return err
 	}
-	defer func() { _ = g.Conn.Close() }()
+	defer closeConn()
 
 	_, _ = fmt.Fprintf(w, "# 實機擷取測試資料\n# 平台：%s\n# VRF：%s\n", input.Platform, input.VRFName)
 
