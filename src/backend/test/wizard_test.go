@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"time"
 
@@ -50,7 +51,14 @@ func TestWizardAndCampusSettings(t *testing.T) {
 	}
 
 	clk := clock.NewTestClock(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC))
-	srv := server.New(&config.Config{Port: 8080, CampusName: "Würzburg", AppEnv: "test"}, db, clk)
+	trustedProxy := netip.MustParseAddr("192.0.2.20")
+	proxyRemoteAddr := netip.AddrPortFrom(trustedProxy, 41000).String()
+	srv := server.New(&config.Config{
+		Port:           8080,
+		CampusName:     "Würzburg",
+		AppEnv:         "test",
+		TrustedProxies: []netip.Prefix{netip.PrefixFrom(trustedProxy, 32)},
+	}, db, clk)
 	wizHandler := wizard.NewHandler(db, clk, srv.Settings, srv.Audit)
 	srv.Mount(wizHandler)
 	router := apiRouter(t, srv)
@@ -151,16 +159,32 @@ func TestWizardAndCampusSettings(t *testing.T) {
 			t.Fatalf("初始未完成項目應有 5 項，實際有 %d 項", len(status.UnfinishedItems))
 		}
 
-		// 驗證 HTTPS 標頭代入後，https 未完成項目解除
+		// 受信任代理轉送 HTTPS 時，只解除 https 未完成項目。
 		reqHTTPS := testutil.NewAuthRequest(http.MethodGet, "/api/v1/settings/wizard", nil, adminID, "admin", "admin")
+		reqHTTPS.RemoteAddr = proxyRemoteAddr
 		reqHTTPS.Header.Set("X-Forwarded-Proto", "https")
 		wHTTPS := httptest.NewRecorder()
 		router.ServeHTTP(wHTTPS, reqHTTPS)
+		if wHTTPS.Code != http.StatusOK {
+			t.Fatalf("經受信任代理讀取精靈狀態失敗: %d", wHTTPS.Code)
+		}
 		var statusHTTPS wizard.WizardStatus
-		_ = json.Unmarshal(wHTTPS.Body.Bytes(), &statusHTTPS)
+		if err := json.Unmarshal(wHTTPS.Body.Bytes(), &statusHTTPS); err != nil {
+			t.Fatalf("解析 HTTPS 精靈狀態失敗: %v", err)
+		}
+		if len(statusHTTPS.UnfinishedItems) != 4 {
+			t.Errorf("只解除 https 時應剩 4 項待辦，實際為 %d 項", len(statusHTTPS.UnfinishedItems))
+		}
+		keys := make(map[string]bool, len(statusHTTPS.UnfinishedItems))
 		for _, it := range statusHTTPS.UnfinishedItems {
+			keys[it.Key] = true
 			if it.Key == "https" {
 				t.Errorf("在 HTTPS 請求下不應出現 https 未完成項目")
+			}
+		}
+		for _, key := range []string{"auth_source", "mail", "switches", "subnets"} {
+			if !keys[key] {
+				t.Errorf("HTTPS 請求仍應保留 %s 未完成項目", key)
 			}
 		}
 
@@ -196,13 +220,22 @@ func TestWizardAndCampusSettings(t *testing.T) {
 			t.Fatalf("完成精靈失敗: %d", wFinish.Code)
 		}
 
-		// 再次查詢（帶 HTTPS 標頭），所有未完成清單項目解除，且 completed == true
+		// 經受信任代理再次查詢，所有未完成清單項目解除，且 completed == true。
 		reqDone := testutil.NewAuthRequest(http.MethodGet, "/api/v1/settings/wizard", nil, adminID, "admin", "admin")
+		reqDone.RemoteAddr = proxyRemoteAddr
 		reqDone.Header.Set("X-Forwarded-Proto", "https")
 		wDone := httptest.NewRecorder()
 		router.ServeHTTP(wDone, reqDone)
+		if wDone.Code != http.StatusOK {
+			t.Fatalf("讀取已完成精靈狀態失敗: %d", wDone.Code)
+		}
 		var statusDone wizard.WizardStatus
-		_ = json.Unmarshal(wDone.Body.Bytes(), &statusDone)
+		if err := json.Unmarshal(wDone.Body.Bytes(), &statusDone); err != nil {
+			t.Fatalf("解析已完成精靈狀態失敗: %v", err)
+		}
+		if statusDone.UnfinishedItems == nil {
+			t.Errorf("已完成的待辦清單應是空陣列")
+		}
 		if !statusDone.Completed {
 			t.Errorf("精靈應標記為已完成")
 		}

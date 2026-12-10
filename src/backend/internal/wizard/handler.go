@@ -12,6 +12,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
+	"github.com/jeffhou369/wurzburg/backend/internal/requestmeta"
 	"github.com/jeffhou369/wurzburg/backend/internal/settings"
 )
 
@@ -235,8 +236,7 @@ func (h *Handler) evaluateWizardStatus(r *http.Request) WizardStatus {
 	}
 
 	// 5. HTTPS 檢查
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	if !isHTTPS {
+	if !requestmeta.IsHTTPS(r) {
 		items = append(items, UnfinishedSetupItem{
 			Key:         "https",
 			Title:       "尚未啟用 HTTPS",
