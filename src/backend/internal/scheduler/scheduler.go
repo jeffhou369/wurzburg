@@ -49,6 +49,7 @@ type Scheduler struct {
 	roundIncomplete bool
 	lastSyncAt      *time.Time
 	lastSyncSuccess bool
+	lastPollStamp   time.Time
 }
 
 // New 建立可獨立使用的排程器，呼叫 Stop 可取消輪次並封住受理入口。
@@ -303,6 +304,8 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 	var resMu sync.Mutex
 	var successOutputs []*interfaces.PollOutput
 	var failedVRFConfigIDs []int64
+	var storeErrs []error
+	stamp := s.nextPollStamp()
 
 	// 不同交換器之間受上限並行，同一台交換器內部的多筆 VRF 讀取設定循序執行
 	for _, batch := range batches {
@@ -320,9 +323,12 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				out, ok := s.pollOneWithRetry(ctx, input)
+				out, storeErr := s.pollOneWithRetry(ctx, input, stamp)
 				resMu.Lock()
-				if ok && out != nil {
+				if storeErr != nil {
+					storeErrs = append(storeErrs, storeErr)
+				}
+				if out != nil {
 					successOutputs = append(successOutputs, out)
 				} else {
 					failedVRFConfigIDs = append(failedVRFConfigIDs, input.VRFConfigID)
@@ -335,7 +341,7 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		// 停止時不將只做了一部分的採集結果送進整併。
-		return err
+		return errors.Join(err, errors.Join(storeErrs...))
 	}
 
 	// 單一 VRF 讀取失敗不算本輪失敗（已記入該 VRF 的狀態，並以 failedVRFConfigIDs 交給整併步驟）；
@@ -348,78 +354,14 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 		}
 	}
 
-	// 歷史紀錄清理與管線結果無關，即使管線失敗也照常執行
-	_, _ = s.CleanupOldPollRuns(ctx)
-	if pipelineErr != nil {
-		return pipelineErr
-	}
-	return ctx.Err()
-}
-
-// pollOneWithRetry 讀取單一 VRF 設定，失敗時立即重試一次（總嘗試次數固定為 2）。
-func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFReadInput) (*interfaces.PollOutput, bool) {
-	startedAt := s.clock.Now()
-	_, _ = s.db.ExecContext(ctx, `UPDATE vrf_read_configs SET last_status = 'running', last_poll_at = ? WHERE id = ? AND config_revision = ?`, startedAt, input.VRFConfigID, input.ConfigRevision)
-	if ctx.Err() != nil {
-		return nil, false
-	}
-
-	var out *interfaces.PollOutput
-	var err error
-	retried := false
-
-	out, err = s.collector.Collect(ctx, input)
-	if err != nil && ctx.Err() == nil {
-		retried = true
-		out, err = s.collector.Collect(ctx, input)
-	}
-	if ctx.Err() != nil {
-		return nil, false
-	}
-
-	finishedAt := s.clock.Now()
-
-	if err == nil && out != nil {
-		learned := len(out.ARPObservations)
-		_, _ = s.db.ExecContext(
-			ctx,
-			`INSERT INTO poll_runs (vrf_config_id, switch_id, started_at, finished_at, is_success, retried, learned_count, error_class, error_summary, created_at)
-			 VALUES (?, ?, ?, ?, TRUE, ?, ?, '', '', ?)`,
-			input.VRFConfigID, input.SwitchID, startedAt, finishedAt, retried, learned, finishedAt,
-		)
-		_, _ = s.db.ExecContext(
-			ctx,
-			`UPDATE vrf_read_configs SET last_status = 'success', last_poll_at = ?, last_success_at = ?, last_error_class = '', last_error_summary = '', last_learned_count = ? WHERE id = ? AND config_revision = ?`,
-			finishedAt, finishedAt, learned, input.VRFConfigID, input.ConfigRevision,
-		)
-		result := *out
-		result.ConfigRevision = input.ConfigRevision
-		return &result, true
-	}
-
-	errClass := "unknown"
-	errMsg := "讀取失敗"
-	if err != nil {
-		errMsg = err.Error()
-		var ce *interfaces.CollectError
-		if errors.As(err, &ce) {
-			errClass = string(ce.Class)
+	// 即使管線失敗也照常清理歷史，但已取消的輪次不再派送清理。
+	var cleanupErr error
+	if ctx.Err() == nil {
+		if _, err := s.CleanupOldPollRuns(ctx); err != nil && ctx.Err() == nil {
+			cleanupErr = fmt.Errorf("清理輪詢歷史紀錄失敗: %w", err)
 		}
 	}
-
-	_, _ = s.db.ExecContext(
-		ctx,
-		`INSERT INTO poll_runs (vrf_config_id, switch_id, started_at, finished_at, is_success, retried, learned_count, error_class, error_summary, created_at)
-		 VALUES (?, ?, ?, ?, FALSE, ?, 0, ?, ?, ?)`,
-		input.VRFConfigID, input.SwitchID, startedAt, finishedAt, retried, errClass, errMsg, finishedAt,
-	)
-	_, _ = s.db.ExecContext(
-		ctx,
-		`UPDATE vrf_read_configs SET last_status = 'failed', last_poll_at = ?, last_error_class = ?, last_error_summary = ? WHERE id = ? AND config_revision = ?`,
-		finishedAt, errClass, errMsg, input.VRFConfigID, input.ConfigRevision,
-	)
-	slog.WarnContext(ctx, "VRF 採集失敗", "switch_id", input.SwitchID, "vrf_config_id", input.VRFConfigID, "error_class", errClass, "retried", retried)
-	return nil, false
+	return errors.Join(pipelineErr, cleanupErr, ctx.Err(), errors.Join(storeErrs...))
 }
 
 // CleanupOldPollRuns 清除超過保留天數（預設 30 天）的讀取歷史紀錄。

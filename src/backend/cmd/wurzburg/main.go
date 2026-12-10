@@ -18,6 +18,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 	"github.com/jeffhou369/wurzburg/backend/internal/config"
 	"github.com/jeffhou369/wurzburg/backend/internal/database"
+	"github.com/jeffhou369/wurzburg/backend/internal/scheduler"
 	"github.com/jeffhou369/wurzburg/backend/internal/server"
 	"github.com/jeffhou369/wurzburg/backend/internal/tlsutil"
 	"github.com/jeffhou369/wurzburg/backend/migrations"
@@ -96,6 +97,9 @@ func run() error {
 	}
 	if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return fmt.Errorf("建立初始管理員失敗: %w", err)
+	}
+	if err := scheduler.RecoverInterruptedPolls(ctx, db); err != nil {
+		return fmt.Errorf("復原中斷的輪詢狀態失敗: %w", err)
 	}
 
 	srv := server.New(cfg, db, clk)
