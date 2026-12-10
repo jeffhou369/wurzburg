@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -81,6 +82,7 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	r := chi.NewRouter()
 
 	// 基礎中介軟體
+	r.Use(responseHeaders)
 	r.Use(middleware.RequestID)
 	r.Use(clientIPMiddleware(s.cfg.TrustedProxies))
 	r.Use(middleware.Recoverer)
@@ -92,7 +94,11 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	allowTestHeaders := s.cfg.AppEnv == "test"
 
 	// API 路由群組
-	r.Route("/api/v1", func(api chi.Router) {
+	r.Route("/api/v1", func(router chi.Router) {
+		router.NotFound(writeAPINotFound)
+
+		// 身分驗證與 CSRF 僅套用到已匹配的端點，未知路徑直接回傳 JSON 404。
+		api := router.Group(nil)
 		s.apiRouter = api
 		api.Use(auth.AuthenticateMiddleware(s.Sessions, s.Settings, allowTestHeaders))
 		api.Use(auth.CSRFMiddleware)
@@ -119,8 +125,37 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 		}
 	})
 
-	// 前端靜態頁面與 Single Page Application 萬用回退路由
-	r.NotFound(static.SPAHandler().ServeHTTP)
+	// 未掛載的 API 路徑（例如含編碼斜線）也不得回退至前端。
+	spa := static.SPAHandler()
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if isAPIPath(r.URL.Path) {
+			writeAPINotFound(w, r)
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 
 	s.router = r
+}
+
+func isAPIPath(path string) bool {
+	return path == "/api/v1" || strings.HasPrefix(path, "/api/v1/")
+}
+
+func writeAPINotFound(w http.ResponseWriter, _ *http.Request) {
+	auth.WriteError(w, http.StatusNotFound, "not_found", "找不到指定的 API 路徑")
+}
+
+func responseHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		// 在路由與驗證前設定，涵蓋公開健康檢查與 API 錯誤，不干涉 SPA 的快取策略。
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/healthz" {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
