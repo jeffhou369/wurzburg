@@ -378,8 +378,11 @@ export class ConflictsPage implements OnInit {
   }
 
   submitResolution(id: number): void {
+    const { resolution, adopted_mac, note } = this.resolveForm;
+    const payload =
+      resolution === 'keep_adopted' ? { resolution, note } : { resolution, adopted_mac, note };
     this.http
-      .post<ConflictDetail>(`/api/v1/conflicts/${id}/resolve`, this.resolveForm, {
+      .post<ConflictDetail>(`/api/v1/conflicts/${id}/resolve`, payload, {
         headers: { 'X-Requested-With': 'XMLHttpRequest' },
       })
       .subscribe({
