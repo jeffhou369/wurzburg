@@ -12,6 +12,7 @@ import { isValidPublicBaseUrl } from './public-base-url';
 
 type Subnet = components['schemas']['Subnet'];
 type SwitchResponse = components['schemas']['Switch'];
+type SwitchCreateRequest = components['schemas']['SwitchCreateRequest'];
 type TestReadResult = components['schemas']['TestReadResult'];
 type SyncStatus = components['schemas']['SyncStatus'];
 
@@ -36,18 +37,20 @@ interface MailFormData {
   admin_recipients?: string[];
 }
 
-interface SwitchFormData {
-  name?: string;
-  mgmt_ip?: string;
-  platform?: string;
-  snmp_version?: string;
-  community?: string;
-  v3_user?: string;
-  v3_auth_proto?: string;
-  v3_auth_pass?: string;
-  v3_priv_proto?: string;
-  v3_priv_pass?: string;
-}
+type SwitchWizardPayload = Pick<
+  SwitchCreateRequest,
+  | 'name'
+  | 'mgmt_ip'
+  | 'platform'
+  | 'snmp_version'
+  | 'snmp_community'
+  | 'v3_username'
+  | 'v3_auth_protocol'
+  | 'v3_auth_pass'
+  | 'v3_priv_protocol'
+  | 'v3_priv_pass'
+>;
+type SwitchFormData = Required<SwitchWizardPayload>;
 
 @Component({
   selector: 'app-setup-wizard-dialog',
@@ -441,7 +444,7 @@ interface SwitchFormData {
                         id="wzCommunity"
                         type="password"
                         class="form-input"
-                        [(ngModel)]="switchForm.community"
+                        [(ngModel)]="switchForm.snmp_community"
                         [placeholder]="text.step4.communityPlaceholder"
                       />
                     </div>
@@ -452,7 +455,7 @@ interface SwitchFormData {
                         id="wzV3User"
                         type="text"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_user"
+                        [(ngModel)]="switchForm.v3_username"
                       />
                     </div>
                   }
@@ -465,11 +468,11 @@ interface SwitchFormData {
                       <select
                         id="wzAuthProto"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_auth_proto"
+                        [(ngModel)]="switchForm.v3_auth_protocol"
                       >
-                        <option value="sha">SHA</option>
-                        <option value="sha256">SHA-256</option>
-                        <option value="md5">MD5</option>
+                        <option value="SHA">SHA</option>
+                        <option value="SHA256">SHA-256</option>
+                        <option value="MD5">MD5</option>
                       </select>
                     </div>
                     <div class="field-group">
@@ -486,10 +489,11 @@ interface SwitchFormData {
                       <select
                         id="wzPrivProto"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_priv_proto"
+                        [(ngModel)]="switchForm.v3_priv_protocol"
                       >
-                        <option value="aes">AES-128</option>
-                        <option value="des">DES</option>
+                        <option value="AES">AES</option>
+                        <option value="AES128">AES-128</option>
+                        <option value="DES">DES</option>
                       </select>
                     </div>
                     <div class="field-group">
@@ -902,11 +906,11 @@ export class SetupWizardDialogComponent implements OnInit {
     mgmt_ip: '',
     platform: 'ios-xe',
     snmp_version: 'v2c',
-    community: 'public',
-    v3_user: '',
-    v3_auth_proto: 'sha',
+    snmp_community: 'public',
+    v3_username: '',
+    v3_auth_protocol: 'SHA',
     v3_auth_pass: '',
-    v3_priv_proto: 'aes',
+    v3_priv_protocol: 'AES',
     v3_priv_pass: '',
   };
   protected readonly switchCreatedId = signal<number | null>(null);
@@ -1038,15 +1042,35 @@ export class SetupWizardDialogComponent implements OnInit {
     });
   }
 
+  private buildSwitchPayload(): SwitchWizardPayload {
+    const form = this.switchForm;
+    const payload: SwitchWizardPayload = {
+      name: form.name,
+      mgmt_ip: form.mgmt_ip,
+      platform: form.platform,
+      snmp_version: form.snmp_version,
+    };
+    // 只送目前版本的欄位；Secret 留白時不覆寫既有值。
+    if (form.snmp_version === 'v2c') {
+      if (form.snmp_community) payload.snmp_community = form.snmp_community;
+    } else {
+      payload.v3_username = form.v3_username;
+      payload.v3_auth_protocol = form.v3_auth_protocol;
+      payload.v3_priv_protocol = form.v3_priv_protocol;
+      if (form.v3_auth_pass) payload.v3_auth_pass = form.v3_auth_pass;
+      if (form.v3_priv_pass) payload.v3_priv_pass = form.v3_priv_pass;
+    }
+    return payload;
+  }
+
   /** 新增交換器；已在本步驟新增過（先按了測試讀取）則改為更新，避免重複建立。回傳交換器資料。 */
   private saveSwitch(): Observable<SwitchResponse> {
     const headers = { 'X-Requested-With': 'XMLHttpRequest' };
     const existingId = this.switchCreatedId();
+    const payload = this.buildSwitchPayload();
     const request = existingId
-      ? this.http.put<SwitchResponse>(`/api/v1/switches/${existingId}`, this.switchForm, {
-          headers,
-        })
-      : this.http.post<SwitchResponse>('/api/v1/switches', this.switchForm, { headers });
+      ? this.http.put<SwitchResponse>(`/api/v1/switches/${existingId}`, payload, { headers })
+      : this.http.post<SwitchResponse>('/api/v1/switches', payload, { headers });
     return request.pipe(tap((sw) => this.switchCreatedId.set(sw.id)));
   }
 
