@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"testing"
@@ -74,62 +75,88 @@ func TestSNMPReadCancellationWhileWaitingForResponse(t *testing.T) {
 
 func TestSNMPCollectReceivesNormalResponses(t *testing.T) {
 	listener, input := loopbackSNMP(t)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	type result struct {
-		out *interfaces.PollOutput
-		err error
+	deadline, _ := ctx.Deadline()
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
 	}
-	done := make(chan result, 1)
+	served := make(chan error, 1)
 	go func() {
-		out, err := NewSNMPCollector(nil).Collect(ctx, input)
-		done <- result{out, err}
+		err := serveNormalLoopbackSNMP(listener, input.SNMPCommunity)
+		if err != nil {
+			cancel()
+		}
+		served <- err
 	}()
 
+	out, err := NewSNMPCollector(nil).Collect(ctx, input)
+	_ = listener.Close() // 採集結束才停止回應，不依賴請求數。
+	if serveErr := <-served; serveErr != nil {
+		t.Fatal(serveErr)
+	}
+	if err != nil || out == nil || len(out.InterfaceAddresses) != 1 || out.InterfaceAddresses[0].IfName != "Vlan10" {
+		t.Fatalf("正常回覆應產出介面位址，實際：%+v，錯誤：%v", out, err)
+	}
+}
+
+func serveNormalLoopbackSNMP(listener *net.UDPConn, community string) error {
+	const arpRoot = ".1.3.6.1.2.1.4.22.1"
 	decoder := &gosnmp.GoSNMP{}
-	for i := range 4 {
-		buf := make([]byte, 2048)
+	buf := make([]byte, 2048)
+	for {
 		n, addr, err := listener.ReadFromUDP(buf)
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
 		if err != nil {
-			t.Fatalf("第 %d 個請求：%v", i+1, err)
+			return fmt.Errorf("讀取測試請求：%w", err)
 		}
 		request, err := decoder.SnmpDecodePacket(buf[:n])
-		if err != nil || len(request.Variables) != 1 {
-			t.Fatalf("第 %d 個請求無法解析：%v", i+1, err)
+		if err != nil {
+			return fmt.Errorf("解析測試請求：%w", err)
 		}
+		if !addr.IP.IsLoopback() || request.Version != gosnmp.Version2c || request.Community != community || len(request.Variables) != 1 {
+			return errors.New("收到不符合測試情境的 SNMP 請求")
+		}
+
+		oid := request.Variables[0].Name
 		var vars []gosnmp.SnmpPDU
-		switch request.Variables[0].Name {
-		case ".1.3.6.1.2.1.31.1.1.1.1":
-			vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.31.1.1.1.1.10", Type: gosnmp.OctetString, Value: "Vlan10"})
-		case ".1.3.6.1.2.1.4.20.1.2":
-			vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.4.20.1.2.192.0.2.1", Type: gosnmp.Integer, Value: 10})
-		case ".1.3.6.1.2.1.4.20.1.3":
-			vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3.6.1.2.1.4.20.1.3.192.0.2.1", Type: gosnmp.IPAddress, Value: "255.255.255.0"})
-		case ".1.3.6.1.2.1.4.22.1":
+		switch request.PDUType {
+		case gosnmp.GetBulkRequest:
+			switch oid {
+			case ".1.3.6.1.2.1.31.1.1.1.1":
+				vars = append(vars, gosnmp.SnmpPDU{Name: oid + ".10", Type: gosnmp.OctetString, Value: "Vlan10"})
+			case ".1.3.6.1.2.1.4.20.1.2":
+				vars = append(vars, gosnmp.SnmpPDU{Name: oid + ".192.0.2.1", Type: gosnmp.Integer, Value: 10})
+			case ".1.3.6.1.2.1.4.20.1.3":
+				vars = append(vars, gosnmp.SnmpPDU{Name: oid + ".192.0.2.1", Type: gosnmp.IPAddress, Value: "255.255.255.0"})
+			case arpRoot:
+			default:
+				return fmt.Errorf("未預期的 BulkWalk OID：%s", oid)
+			}
+			// 超出子樹的 OID 代表 walk 結束；空 ARP 表不妨礙回傳介面位址。
+			vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3.6.1.6.3.1.1", Type: gosnmp.Integer, Value: 0})
+		case gosnmp.GetRequest:
+			if oid != arpRoot {
+				return fmt.Errorf("未預期的 GET OID：%s", oid)
+			}
+			// 空子樹時 BulkWalk 可能用 GET 確認根 OID 沒有純量值。
+			vars = []gosnmp.SnmpPDU{{Name: oid, Type: gosnmp.NoSuchObject}}
 		default:
-			t.Fatalf("未預期的 OID：%s", request.Variables[0].Name)
+			return fmt.Errorf("未預期的 SNMP 請求種類：%v", request.PDUType)
 		}
-		// 超出子樹的 OID 代表 walk 結束；空 ARP 表不妨礙回傳介面位址。
-		vars = append(vars, gosnmp.SnmpPDU{Name: ".1.3.6.1.6.3.1.1", Type: gosnmp.Integer, Value: 0})
+
 		packet := &gosnmp.SnmpPacket{
-			Version: gosnmp.Version2c, Community: input.SNMPCommunity, PDUType: gosnmp.GetResponse,
+			Version: gosnmp.Version2c, Community: community, PDUType: gosnmp.GetResponse,
 			RequestID: request.RequestID, Variables: vars,
 		}
 		response, err := packet.MarshalMsg()
 		if err != nil {
-			t.Fatal(err)
+			return fmt.Errorf("編碼測試回覆：%w", err)
 		}
 		if _, err := listener.WriteToUDP(response, addr); err != nil {
-			t.Fatal(err)
+			return fmt.Errorf("送出測試回覆：%w", err)
 		}
-	}
-
-	select {
-	case got := <-done:
-		if got.err != nil || got.out == nil || len(got.out.InterfaceAddresses) != 1 || got.out.InterfaceAddresses[0].IfName != "Vlan10" {
-			t.Fatalf("正常回覆應產出介面位址，實際：%+v，錯誤：%v", got.out, got.err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("正常回覆已送達，用戶端未結束")
 	}
 }
