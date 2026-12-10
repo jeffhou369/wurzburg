@@ -133,10 +133,11 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, err
 		}
-		if err = json.NewDecoder(r.Body).Decode(&p); err != nil {
+		in := switchInput{switchPayload: &p}
+		if err = json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return 0, invalidInput("無效的設定格式")
 		}
-		if err = validateSwitchPayload(&p, false); err != nil {
+		if err = validateSwitchPayload(in, false); err != nil {
 			return 0, invalidInput(err.Error())
 		}
 		if p.Enabled != nil {

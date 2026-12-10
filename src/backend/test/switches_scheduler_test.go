@@ -227,6 +227,7 @@ func TestSwitchesAndSchedulerIntegration(t *testing.T) {
 			t.Fatalf("手動觸發預期 202，實際 %d", recTrig.Code)
 		}
 	})
+	t.Run("SNMP protocol contract", verifySwitchSNMPProtocolContract)
 }
 
 type retryFakeCollector struct {
