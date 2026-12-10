@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -239,94 +240,167 @@ func (h *Handler) handleResolve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	u := auth.UserFromContext(ctx)
+	now := h.clock.Now()
+
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "交易啟動失敗")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// 初查只用來定位 IP；依 IP 紀錄、衝突的順序加鎖，與整併流程一致。
 	var ipRecID int64
-	var ipAddr, oldMAC, macsRaw, status string
-	err = h.db.QueryRowContext(
-		ctx,
-		`SELECT ip_record_id, ip_address, adopted_mac, conflict_macs, status FROM ip_conflicts WHERE id = ?`,
-		id,
-	).Scan(&ipRecID, &ipAddr, &oldMAC, &macsRaw, &status)
+	err = tx.QueryRowContext(ctx, `SELECT ip_record_id FROM ip_conflicts WHERE id = ?`, id).Scan(&ipRecID)
 	if errors.Is(err, sql.ErrNoRows) {
 		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到衝突紀錄")
 		return
 	}
-	if status == "resolved" {
+	if err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "查詢衝突紀錄失敗")
+		return
+	}
+
+	var lockedIPID int64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM ip_records WHERE id = ? FOR UPDATE`, ipRecID).Scan(&lockedIPID)
+	if errors.Is(err, sql.ErrNoRows) {
+		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到衝突對應之 IP 紀錄")
+		return
+	}
+	if err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "鎖定 IP 紀錄失敗")
+		return
+	}
+
+	var ipAddr, oldMAC, macsRaw, status string
+	err = tx.QueryRowContext(
+		ctx,
+		`SELECT ip_address, adopted_mac, conflict_macs, status FROM ip_conflicts WHERE id = ? AND ip_record_id = ? FOR UPDATE`,
+		id, lockedIPID,
+	).Scan(&ipAddr, &oldMAC, &macsRaw, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到衝突紀錄")
+		return
+	}
+	if err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "鎖定衝突紀錄失敗")
+		return
+	}
+	if status != "open" && status != "in_progress" {
 		auth.WriteError(w, http.StatusConflict, "already_resolved", "此衝突已經解消，不可重複裁決")
 		return
 	}
 
-	var macs []string
-	_ = json.Unmarshal([]byte(macsRaw), &macs)
+	adoptingNew := req.Resolution != "keep_adopted"
+	afterMAC := oldMAC
+	if adoptingNew || req.AdoptedMAC != "" {
+		var macs []string
+		if err := json.Unmarshal([]byte(macsRaw), &macs); err != nil {
+			auth.WriteError(w, http.StatusInternalServerError, "db_error", "解析衝突 MAC 清單失敗")
+			return
+		}
+		newMAC, macErrCode, macErrMsg := resolveAdoptedMAC(req.AdoptedMAC, oldMAC, macs)
+		if macErrCode != "" {
+			auth.WriteError(w, http.StatusUnprocessableEntity, macErrCode, macErrMsg)
+			return
+		}
+		if adoptingNew {
+			afterMAC = newMAC
+		}
+	}
 
-	u := auth.UserFromContext(ctx)
-	now := h.clock.Now()
-
-	if req.Resolution == "keep_adopted" {
-		_, err = h.db.ExecContext(
+	// 未解消狀態已在鎖內確認。資料沒變（例如同秒重送相同裁決）不是已解消。
+	if !adoptingNew {
+		if _, err := tx.ExecContext(
 			ctx,
 			`UPDATE ip_conflicts SET status = 'in_progress', resolution = 'keep_adopted', other_mac_absent_rounds = 0, note = ?, resolved_by = ?, updated_at = ? WHERE id = ?`,
 			req.Note, u.Username, now, id,
-		)
-	} else {
-		newMAC := strings.ToLower(strings.TrimSpace(req.AdoptedMAC))
-		if newMAC == "" {
-			// 若未指定，選擇第一個不等於 oldMAC 的衝突 MAC
-			for _, m := range macs {
-				if m != oldMAC {
-					newMAC = m
-					break
-				}
-			}
-		}
-		if newMAC == "" {
-			auth.WriteError(w, http.StatusUnprocessableEntity, "missing_mac", "請指定要採信的新 MAC 位址")
+		); err != nil {
+			auth.WriteError(w, http.StatusInternalServerError, "db_error", "執行裁決失敗")
 			return
 		}
-
+	} else {
 		vendor := "未知"
 		if h.ouiLookup != nil {
-			vendor = h.ouiLookup.Lookup(newMAC)
+			vendor = h.ouiLookup.Lookup(afterMAC)
 		}
-
-		tx, txErr := h.db.BeginTx(ctx, nil)
-		if txErr != nil {
-			auth.WriteError(w, http.StatusInternalServerError, "db_error", "交易啟動失敗")
-			return
-		}
-		defer func() { _ = tx.Rollback() }()
 
 		if req.Resolution == "adopt_new_keep_reg" {
-			_, _ = tx.ExecContext(ctx, `UPDATE ip_records SET mac_address = ?, vendor_name = ?, updated_at = ? WHERE id = ?`, newMAC, vendor, now, ipRecID)
+			if _, execErr := tx.ExecContext(ctx, `UPDATE ip_records SET mac_address = ?, vendor_name = ?, updated_at = ? WHERE id = ?`, afterMAC, vendor, now, lockedIPID); execErr != nil {
+				auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新 IP 紀錄採信 MAC 失敗")
+				return
+			}
 		} else {
-			// 採信新 MAC 並釋放登記
-			_, _ = tx.ExecContext(
+			// 採信新 MAC 並釋放登記，同時清除未登記與到期催認去重狀態
+			if _, execErr := tx.ExecContext(
 				ctx,
 				`UPDATE ip_records SET mac_address = ?, vendor_name = ?, owner_user_id = NULL, owner_mail = '', registration = 'unregistered', expires_at = NULL, updated_at = ? WHERE id = ?`,
-				newMAC, vendor, now, ipRecID,
-			)
-			_, _ = tx.ExecContext(ctx, `DELETE FROM notification_states WHERE dedup_key LIKE ?`, dedupkey.UnregisteredPattern(ipAddr))
+				afterMAC, vendor, now, lockedIPID,
+			); execErr != nil {
+				auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新 IP 紀錄並釋放登記失敗")
+				return
+			}
+			if _, execErr := tx.ExecContext(
+				ctx,
+				`DELETE FROM notification_states WHERE dedup_key LIKE ? OR dedup_key LIKE ?`,
+				dedupkey.UnregisteredPattern(ipAddr), dedupkey.ExpiryPattern(ipAddr),
+			); execErr != nil {
+				auth.WriteError(w, http.StatusInternalServerError, "db_error", "清除通知去重狀態失敗")
+				return
+			}
 		}
 
-		_, err = tx.ExecContext(
+		if _, err := tx.ExecContext(
 			ctx,
 			`UPDATE ip_conflicts SET status = 'resolved', resolution = ?, note = ?, resolved_by = ?, resolved_at = ?, updated_at = ? WHERE id = ?`,
 			req.Resolution, req.Note, u.Username, now, now, id,
-		)
-		if err == nil {
-			err = tx.Commit()
+		); err != nil {
+			auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新衝突裁決狀態失敗")
+			return
 		}
 	}
 
-	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "db_error", "執行裁決失敗")
+	if h.audit != nil && u != nil {
+		if auditErr := h.audit.LogTx(ctx, tx, u.Username, u.Role, r.RemoteAddr, "conflict.resolve", "ip_conflict", fmt.Sprintf("%d", id),
+			fmt.Sprintf("裁決衝突 %s (%s)", ipAddr, req.Resolution),
+			map[string]any{"before_mac": oldMAC, "after_mac": afterMAC, "resolution": req.Resolution, "note": req.Note}); auditErr != nil {
+			auth.WriteError(w, http.StatusInternalServerError, "db_error", "寫入裁決稽核紀錄失敗")
+			return
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "提交裁決交易失敗")
 		return
 	}
 
-	if h.audit != nil && u != nil {
-		h.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "conflict.resolve", "ip_conflict", fmt.Sprintf("%d", id),
-			fmt.Sprintf("裁決衝突 %s (%s)", ipAddr, req.Resolution),
-			map[string]any{"before_mac": oldMAC, "after_mac": req.AdoptedMAC, "resolution": req.Resolution, "note": req.Note})
-	}
-
 	h.handleGet(w, r)
+}
+
+// resolveAdoptedMAC 驗證指定的 MAC；未指定時，選第一個不同於原採信 MAC 的合法候選。
+func resolveAdoptedMAC(raw, oldMAC string, conflictMACs []string) (mac, errCode, errMsg string) {
+	original := normalizeMAC(oldMAC)
+	requested := normalizeMAC(raw)
+	if raw != "" && requested == "" {
+		return "", "invalid_mac", "指定的 MAC 位址格式不正確"
+	}
+	for _, m := range conflictMACs {
+		candidate := normalizeMAC(m)
+		if candidate != "" && (candidate == requested || (raw == "" && candidate != original)) {
+			return candidate, "", ""
+		}
+	}
+	if raw != "" {
+		return "", "invalid_mac", "指定的 MAC 位址不在本次衝突候選清單內"
+	}
+	return "", "missing_mac", "請指定要採信的新 MAC 位址"
+}
+
+func normalizeMAC(raw string) string {
+	hw, err := net.ParseMAC(strings.TrimSpace(raw))
+	if err != nil || len(hw) != 6 {
+		return ""
+	}
+	return hw.String()
 }
