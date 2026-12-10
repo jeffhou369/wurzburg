@@ -99,10 +99,9 @@ func run() error {
 	}
 
 	srv := server.New(cfg, db, clk)
-	modules := app.MountWithADRoots(ctx, srv, db, clk, rootCAs)
-
 	bgCtx, bgCancel := context.WithCancel(ctx)
 	defer bgCancel()
+	modules := app.MountWithADRoots(bgCtx, srv, db, clk, rootCAs)
 	modules.StartBackgroundLoops(bgCtx)
 
 	httpServer := &http.Server{
@@ -135,7 +134,7 @@ func run() error {
 	bgCancel()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer shutdownCancel()
-	// 先排空 HTTP；手動同步的請求都完成後，才不會漏掉剛受理的背景工作。
+	// 背景 context 取消後不再受理輪次；排空 HTTP 後再等已登錄輪次與背景迴圈退出。
 	httpErr := httpServer.Shutdown(shutdownCtx)
 	if httpErr != nil {
 		httpErr = errors.Join(httpErr, httpServer.Close())

@@ -10,7 +10,6 @@ import (
 	"database/sql"
 	"log/slog"
 	"sync"
-	"time"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/accounts"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
@@ -52,6 +51,7 @@ func Mount(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock)
 }
 
 // MountWithADRoots 可指定此執行個體信任的目錄服務憑證；正式環境預設沿用系統信任庫。
+// ctx 也是輪詢排程器的服務生命週期，即使未啟動定時迴圈也適用。
 func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock, roots *x509.CertPool) *Modules {
 	ouiSvc := oui.NewService(db, clk, srv.Audit)
 	if err := ouiSvc.EnsureLoaded(ctx); err != nil {
@@ -72,7 +72,7 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 	snmpCol := collector.NewSNMPCollector(clk)
 	switchesHandler := switches.NewHandler(db, clk, srv.Cipher, srv.Audit, snmpCol)
 	pipe := pipeline.New(scopeSvc, reconcileSvc)
-	sched := scheduler.New(db, clk, srv.Cipher, srv.Settings, srv.Audit, snmpCol, pipe)
+	sched := scheduler.NewWithContext(ctx, db, clk, srv.Cipher, srv.Settings, srv.Audit, snmpCol, pipe)
 	dashHandler := dashboard.NewHandler(db, clk, sched)
 	ipHandler := iprecords.NewHandler(db, clk, srv.Settings, srv.Audit)
 
@@ -149,30 +149,20 @@ func (m *Modules) startLoops(ctx context.Context, loops ...func(context.Context)
 	return m.loopsDone
 }
 
-// Wait 在背景 context 已取消且 HTTP 已排空後，等待迴圈和已受理的手動同步結束。
-// 若尚未啟動迴圈，Wait 會封住迴圈入口。若 ctx 先到期則回傳其錯誤。
+// Wait 封住尚未啟動的迴圈入口，停止輪詢排程，並等待迴圈和已受理的輪次退出。
+// 通知與維護迴圈由啟動時傳入的 context 停止。若等待期限先到，回傳 ctx 的錯誤。
 func (m *Modules) Wait(ctx context.Context) error {
+	loopsDone := m.startLoops(ctx)
+	if m.Scheduler != nil {
+		m.Scheduler.Stop()
+	}
 	select {
-	case <-m.startLoops(ctx):
+	case <-loopsDone:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if m.Scheduler == nil {
-		return nil
+	if m.Scheduler != nil {
+		return m.Scheduler.Wait(ctx)
 	}
-
-	// 同步端點在回應前即標記進行中，輪次收尾後才清除。HTTP 排空後不再有新的手動同步。
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		inProgress, _, _, _ := m.Scheduler.Status()
-		if !inProgress {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
-	}
+	return nil
 }
