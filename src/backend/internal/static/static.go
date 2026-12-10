@@ -1,12 +1,16 @@
 package static
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
+	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
-	"path/filepath"
+	"path"
+	"regexp"
 	"strings"
+	"time"
 )
 
 // DistFS 內嵌前端打包輸出的靜態檔案。
@@ -14,34 +18,64 @@ import (
 //go:embed all:dist
 var DistFS embed.FS
 
+// Angular 的 application builder 用連字號接 8 碼大寫 Base32 指紋，不採用十六進位或版本號。
+var fingerprintedAsset = regexp.MustCompile(`^.+-[A-Z2-7]{8}\.(js|mjs|css|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif)$`)
+
 // SPAHandler 建立適用於 Angular Single Page Application 的 HTTP 處理器。
 func SPAHandler() http.Handler {
-	sub, err := fs.Sub(DistFS, "dist")
-	hasDist := err == nil && fileExistsInFS(sub, "index.html")
+	dist, err := fs.Sub(DistFS, "dist")
+	if err != nil {
+		return spaHandler(nil)
+	}
+	return spaHandler(dist)
+}
+
+func spaHandler(dist fs.FS) http.Handler {
+	index := []byte(fallbackHTML)
+	var files http.Handler
+	if dist != nil {
+		if data, err := fs.ReadFile(dist, "index.html"); err == nil {
+			index = data
+			files = http.FileServerFS(dist)
+		}
+	}
+	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(index))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := strings.TrimPrefix(r.URL.Path, "/")
-
-		if hasDist {
-			// 若檔案存在則直接回傳該檔案
-			if path != "" && fileExistsInFS(sub, path) {
-				http.FileServer(http.FS(sub)).ServeHTTP(w, r)
-				return
-			}
-			// 其餘路徑回退至 index.html（SPA 路由）
-			indexBytes, readErr := fs.ReadFile(sub, "index.html")
-			if readErr == nil {
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(indexBytes)
+		w.Header().Set("Cache-Control", "no-cache")
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if files != nil && name != "" && name != "index.html" {
+			if info, err := fs.Stat(dist, name); err == nil && info.Mode().IsRegular() {
+				if fingerprintedAsset.MatchString(path.Base(name)) {
+					w = immutableAssetWriter{w}
+				}
+				files.ServeHTTP(w, r)
 				return
 			}
 		}
 
-		// 若尚無打包之前端檔案（例如本地獨立開發後端時），提供預設之基本骨架畫面
+		// 根路徑、直接開啟 index.html 與前端深層路由使用同一份 HTML 與內容驗證碼。
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<!DOCTYPE html>
+		w.Header().Set("ETag", etag)
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+	})
+}
+
+// 只有成功傳送或重驗靜態檔時才設定長效快取；例如無效 Range 不能沿用。
+type immutableAssetWriter struct {
+	http.ResponseWriter
+}
+
+func (w immutableAssetWriter) WriteHeader(status int) {
+	switch status {
+	case http.StatusOK, http.StatusPartialContent, http.StatusNotModified:
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// 尚未打包前端時，保留後端獨立開發使用的基本骨架。
+const fallbackHTML = `<!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
@@ -60,21 +94,4 @@ func SPAHandler() http.Handler {
     <p>前端骨架與後端核心已成功連通。請造訪 <a href="/api/v1/health">/api/v1/health</a> 檢視後端健康狀態。</p>
   </div>
 </body>
-</html>`))
-	})
-}
-
-func fileExistsInFS(filesystem fs.FS, path string) bool {
-	clean := filepath.Clean(path)
-	f, err := filesystem.Open(clean)
-	if err != nil {
-		return false
-	}
-	_ = f.Close()
-	return true
-}
-
-func init() {
-	// 確保即使目錄為空也不會導致編譯錯誤
-	_ = os.Getenv
-}
+</html>`
