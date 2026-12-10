@@ -850,6 +850,24 @@ export interface paths {
             'application/json': components['schemas']['MessageResponse'];
           };
         };
+        /** @description 已有同步輪次正在執行，不受理本次請求（`sync_in_progress`）；不代表既有輪次的寫入已取消 */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
+        /** @description 系統正在關閉，已停止受理新的同步請求（`shutting_down`）；不代表先前已受理的輪次已結束，或其寫入已取消 */
+        503: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
         default: components['responses']['Error'];
       };
     };
