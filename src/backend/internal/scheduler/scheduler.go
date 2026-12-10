@@ -49,7 +49,6 @@ type Scheduler struct {
 	roundIncomplete bool
 	lastSyncAt      *time.Time
 	lastSyncSuccess bool
-	lastPollStamp   time.Time
 }
 
 // New 建立可獨立使用的排程器，呼叫 Stop 可取消輪次並封住受理入口。
@@ -305,7 +304,6 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 	var successOutputs []*interfaces.PollOutput
 	var failedVRFConfigIDs []int64
 	var storeErrs []error
-	stamp := s.nextPollStamp()
 
 	// 不同交換器之間受上限並行，同一台交換器內部的多筆 VRF 讀取設定循序執行
 	for _, batch := range batches {
@@ -323,14 +321,14 @@ func (s *Scheduler) runStarted(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return
 				}
-				out, storeErr := s.pollOneWithRetry(ctx, input, stamp)
+				out, failed, storeErr := s.pollOneWithRetry(ctx, input)
 				resMu.Lock()
 				if storeErr != nil {
 					storeErrs = append(storeErrs, storeErr)
 				}
 				if out != nil {
 					successOutputs = append(successOutputs, out)
-				} else {
+				} else if failed {
 					failedVRFConfigIDs = append(failedVRFConfigIDs, input.VRFConfigID)
 				}
 				resMu.Unlock()
