@@ -91,11 +91,13 @@ type roundPlan struct {
 
 // roundState 累積各 VRF 交易「成功提交」後的結果，供第二階段逐 IP 決策使用。
 type roundState struct {
-	sources  map[int64][]conflictSource
-	observed map[int64]bool             // 本輪有被看到的 IP 紀錄
-	removed  map[int64]bool             // 本輪因超過寬限而被移除觀測的 IP 紀錄
-	extras   map[string]map[string]bool // ip -> 同 VRF 內重複出現的其他 MAC
-	reported map[string]map[string]bool // ip -> 本輪成功提交的 VRF 實際回報的 MAC
+	sources    map[int64][]conflictSource
+	observed   map[int64]bool             // 本輪有被看到的 IP 紀錄
+	removed    map[int64]bool             // 本輪因超過寬限而被移除觀測的 IP 紀錄
+	extras     map[string]map[string]bool // ip -> 同 VRF 內重複出現的其他 MAC
+	reported   map[string]map[string]bool // ip -> 本輪成功提交的 VRF 實際回報的 MAC
+	failedVRFs map[int64]bool             // 本輪讀取或整併失敗的 VRF 讀取設定 ID
+	successful []int64                    // 本輪整併已提交的 VRF 讀取設定 ID
 }
 
 // vrfResult 是單一 VRF 交易提交後回報的受影響 IP 紀錄。
@@ -148,11 +150,13 @@ func (s *Service) ReconcileObservations(ctx context.Context, outputs []*interfac
 		return nil
 	}
 
-	state := &roundState{sources: make(map[int64][]conflictSource),
-		observed: make(map[int64]bool),
-		removed:  make(map[int64]bool),
-		extras:   make(map[string]map[string]bool),
-		reported: make(map[string]map[string]bool),
+	state := &roundState{
+		sources:    make(map[int64][]conflictSource),
+		observed:   make(map[int64]bool),
+		removed:    make(map[int64]bool),
+		extras:     make(map[string]map[string]bool),
+		reported:   make(map[string]map[string]bool),
+		failedVRFs: failedSet,
 	}
 
 	// 階段一：逐 VRF 套用觀測與寬限。單一 VRF 失敗只回滾自己，不影響其他 VRF。
@@ -164,10 +168,12 @@ func (s *Service) ReconcileObservations(ctx context.Context, outputs []*interfac
 		}
 		res, err := s.applyVRF(ctx, w, plan, graceRounds, now)
 		if err != nil {
+			state.failedVRFs[w.vrfConfigID] = true
 			errs = append(errs, fmt.Errorf("VRF 讀取設定 %d 整併失敗: %w", w.vrfConfigID, err))
 			continue
 		}
 
+		state.successful = append(state.successful, w.vrfConfigID)
 		for id, list := range res.sources {
 			state.sources[id] = append(state.sources[id], list...)
 		}
@@ -612,8 +618,11 @@ func (s *Service) decideIPs(ctx context.Context, st *roundState, graceRounds int
 	for id := range st.removed {
 		idSet[id] = true
 	}
-	if len(idSet) == 0 {
-		return nil
+	// 觀測清空時若歷史來源讀取失敗，衝突會保留為處理中。該來源恢復但仍未見此 IP 時，
+	// 不會再有觀測可移除，須補入待決策清單；完全無關的來源成功則不代表可重新判定。
+	var errs []error
+	if err := s.addUnobservedConflicts(ctx, idSet, st.successful); err != nil {
+		errs = append(errs, err)
 	}
 	ids := make([]int64, 0, len(idSet))
 	for id := range idSet {
@@ -621,7 +630,6 @@ func (s *Service) decideIPs(ctx context.Context, st *roundState, graceRounds int
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 
-	var errs []error
 	for _, chunk := range sqlutil.Chunk(ids, sqlChunkSize) {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)
@@ -634,6 +642,34 @@ func (s *Service) decideIPs(ctx context.Context, st *roundState, graceRounds int
 	return errors.Join(errs...)
 }
 
+// addUnobservedConflicts 找出已無觀測，且本輪有歷史來源成功整併的處理中衝突。
+// 選入後仍由 decideChunk 在鎖內重查觀測、衝突狀態及其他來源是否失敗。
+func (s *Service) addUnobservedConflicts(ctx context.Context, idSet map[int64]bool, successful []int64) error {
+	for _, chunk := range sqlutil.Chunk(successful, sqlChunkSize) {
+		rows, err := s.db.QueryContext(ctx, `SELECT c.ip_record_id FROM ip_conflicts c
+			WHERE c.status = 'in_progress'
+			AND NOT EXISTS (SELECT 1 FROM arp_sightings a WHERE a.ip_record_id = c.ip_record_id)
+			AND EXISTS (SELECT 1 FROM conflict_sources cs WHERE cs.conflict_id = c.id AND cs.vrf_config_id IN (`+sqlutil.Placeholders(len(chunk))+`))`, sqlutil.Args(chunk)...)
+		if err != nil {
+			return fmt.Errorf("查詢無觀測的處理中衝突失敗: %w", err)
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("讀取無觀測的處理中衝突失敗: %w", err)
+			}
+			idSet[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("讀取無觀測的處理中衝突失敗: %w", err)
+		}
+		_ = rows.Close()
+	}
+	return nil
+}
+
 // decideChunk 在單一交易內對一批 IP 紀錄做第二階段決策。
 //
 // 規則（開發規格 3.4、3.6）：令 S 為該 IP 目前所有觀測（含寬限內者與本輪同 VRF 重複項）的不重複 MAC 集合。
@@ -642,7 +678,7 @@ func (s *Service) decideIPs(ctx context.Context, st *roundState, graceRounds int
 //     連續未被回報達離線判定輪數，才解消為 keep_adopted。
 //   - |S| == 1 且不等於採信 MAC：有擁有者 -> 開立或更新衝突，登記與採信 MAC 不變；
 //     無擁有者 -> 更新採信 MAC 並記 mac_changed（若有 in_progress 衝突則維持管理者「維持原採信」的裁決，不更動）。
-//   - |S| == 0：open 衝突保持 open；in_progress 衝突解消為 keep_adopted。
+//   - |S| == 0：open 衝突保持 open；未遇相關來源失敗時，in_progress 衝突解消為 keep_adopted。
 func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, graceRounds int, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -683,16 +719,17 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 	liveIn := sqlutil.Placeholders(len(liveIDs))
 	liveArgs := sqlutil.Args(liveIDs)
 
-	// 讀取每個 IP 目前剩餘的觀測 MAC。
+	// 讀取每個 IP 目前剩餘的觀測 MAC，同時標記本輪讀取失敗的來源（用於防止誤加計衝突缺席輪數）。
 	sightMACs := make(map[int64]map[string]bool, len(records))
-	sRows, err := tx.QueryContext(ctx, `SELECT ip_record_id, mac_address FROM arp_sightings WHERE ip_record_id IN (`+liveIn+`)`, liveArgs...)
+	failedSighting := make(map[int64]bool)
+	sRows, err := tx.QueryContext(ctx, `SELECT ip_record_id, vrf_config_id, mac_address FROM arp_sightings WHERE ip_record_id IN (`+liveIn+`)`, liveArgs...)
 	if err != nil {
 		return fmt.Errorf("讀取 ARP 觀測失敗: %w", err)
 	}
 	for sRows.Next() {
-		var ipID int64
+		var ipID, vrfID int64
 		var mac string
-		if err := sRows.Scan(&ipID, &mac); err != nil {
+		if err := sRows.Scan(&ipID, &vrfID, &mac); err != nil {
 			_ = sRows.Close()
 			return fmt.Errorf("讀取 ARP 觀測失敗: %w", err)
 		}
@@ -702,6 +739,9 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 			sightMACs[ipID] = set
 		}
 		set[strings.ToLower(mac)] = true
+		if st.failedVRFs[vrfID] {
+			failedSighting[ipID] = true
+		}
 	}
 	if err := sRows.Err(); err != nil {
 		_ = sRows.Close()
@@ -711,6 +751,7 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 
 	// 讀取（並鎖定）未解消的衝突。同一 IP 同時只會有一筆 open／in_progress。
 	conflicts := make(map[int64]activeConflict)
+	var inProgressConflictIDs []int64
 	cRows, err := tx.QueryContext(ctx, `SELECT id, ip_record_id, status, other_mac_absent_rounds FROM ip_conflicts WHERE ip_record_id IN (`+liveIn+`) AND status IN ('open', 'in_progress') ORDER BY id FOR UPDATE`, liveArgs...)
 	if err != nil {
 		return fmt.Errorf("讀取衝突失敗: %w", err)
@@ -723,12 +764,39 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 			return fmt.Errorf("讀取衝突失敗: %w", err)
 		}
 		conflicts[ipID] = c
+		if c.status == "in_progress" {
+			inProgressConflictIDs = append(inProgressConflictIDs, c.id)
+		}
 	}
 	if err := cRows.Err(); err != nil {
 		_ = cRows.Close()
 		return fmt.Errorf("讀取衝突失敗: %w", err)
 	}
 	_ = cRows.Close()
+
+	// 若本輪存在讀取失敗的 VRF，找出與「處理中」衝突相關的失敗來源，避免在來源故障輪次誤加計缺席輪數。
+	failedConflictSrc := make(map[int64]bool)
+	if len(st.failedVRFs) > 0 && len(inProgressConflictIDs) > 0 {
+		csRows, err := tx.QueryContext(ctx, `SELECT conflict_id, vrf_config_id FROM conflict_sources WHERE conflict_id IN (`+sqlutil.Placeholders(len(inProgressConflictIDs))+`)`, sqlutil.Args(inProgressConflictIDs)...)
+		if err != nil {
+			return fmt.Errorf("讀取衝突來源失敗: %w", err)
+		}
+		for csRows.Next() {
+			var cid, vrfID int64
+			if err := csRows.Scan(&cid, &vrfID); err != nil {
+				_ = csRows.Close()
+				return fmt.Errorf("讀取衝突來源失敗: %w", err)
+			}
+			if st.failedVRFs[vrfID] {
+				failedConflictSrc[cid] = true
+			}
+		}
+		if err := csRows.Err(); err != nil {
+			_ = csRows.Close()
+			return fmt.Errorf("讀取衝突來源失敗: %w", err)
+		}
+		_ = csRows.Close()
+	}
 
 	insEvtStmt, err := tx.PrepareContext(ctx, `INSERT INTO ip_events (ip_record_id, ip_address, event_type, details, occurred_at) VALUES (?, ?, ?, ?, ?)`)
 	if err != nil {
@@ -819,18 +887,15 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 
 		act, hasAct := conflicts[r.id]
 		inProgress := hasAct && act.status == "in_progress"
+		hasFailedSource := failedSighting[r.id] || failedConflictSrc[act.id]
 
-		// 處理中衝突的「其他 MAC」連續缺席輪數：本輪成功回報的 MAC 中只要有非採信者就歸零，
-		// 否則加一（觀測被同一來源以採信 MAC 覆寫時，集合會立刻只剩採信 MAC，不能據此直接解消）。
+		// 處理中衝突的「其他 MAC」連續缺席輪數：
+		// - 本輪成功回報的 MAC 中只要有非採信者就歸零；
+		// - 若該 IP 或該衝突有相關 VRF 讀取設定於本輪讀取失敗，讀取失敗的輪次不加計缺席輪數；
+		// - 其餘情況才加一（觀測被同一來源以採信 MAC 覆寫時，集合會立刻只剩採信 MAC，不能據此直接解消）。
 		absent := 0
 		if inProgress {
-			absent = act.absent + 1
-			for m := range st.reported[r.ip] {
-				if m != adopted {
-					absent = 0
-					break
-				}
-			}
+			absent = computeInProgressAbsentRounds(act.absent, adopted, st.reported[r.ip], hasFailedSource)
 		}
 
 		resolved := false
@@ -868,7 +933,7 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 			// 集合恰好只剩採信 MAC。未處理衝突：不一致已自行消失，自動解消（auto_vanished）。
 			// 處理中衝突：其他 MAC 須連續缺席達離線判定輪數才解消（keep_adopted）。
 			switch {
-			case inProgress && absent >= graceRounds:
+			case inProgress && !hasFailedSource && absent >= graceRounds:
 				if err := resolve("keep_adopted"); err != nil {
 					return err
 				}
@@ -908,8 +973,8 @@ func (s *Service) decideChunk(ctx context.Context, ids []int64, st *roundState, 
 
 		default:
 			// 集合為空（完全沒有觀測）：open 衝突保持 open，等待回到採信 MAC；
-			// 已裁決維持原採信的 in_progress 衝突，在其他 MAC 都消失後解消。
-			if hasAct && act.status == "in_progress" {
+			// 已裁決維持原採信的 in_progress 衝突，在無相關來源本輪失敗且其他 MAC 都消失後解消。
+			if inProgress && !hasFailedSource {
 				if err := resolve("keep_adopted"); err != nil {
 					return err
 				}
@@ -966,6 +1031,20 @@ func unionSorted(macs []string, extra string) []string {
 		set[extra] = true
 	}
 	return sortedKeys(set)
+}
+
+// computeInProgressAbsentRounds 計算「處理中」衝突於本輪結束後的其他 MAC 連續缺席輪數。
+// 本輪成功回報含非採信 MAC 時歸零；相關 VRF 讀取設定於本輪讀取失敗時保持原值不加計；其餘情況加一。
+func computeInProgressAbsentRounds(prev int, adopted string, reported map[string]bool, hasFailedSource bool) int {
+	for m := range reported {
+		if m != adopted {
+			return 0
+		}
+	}
+	if hasFailedSource {
+		return prev
+	}
+	return prev + 1
 }
 
 // addMAC 將 MAC 加入 ip 對應的集合。
