@@ -2,10 +2,15 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jeffhou369/wurzburg/backend/internal/tlsutil"
 )
 
 // Config 封裝應用程式的所有環境變數設定。
@@ -22,9 +27,10 @@ type Config struct {
 	CampusName    string
 	Timezone      string
 	AppEnv        string
+	ExtraCAFile   string
 
 	// TrustedProxies 是可信任的反向代理位址。只有直接連線來源落在其中時，
-	// 才採信 X-Real-IP／X-Forwarded-For 作為客戶端 IP；空白代表不信任任何代理。
+	// 才採信 X-Real-IP／X-Forwarded-For／X-Forwarded-Proto；空白代表不信任任何代理。
 	TrustedProxies []netip.Prefix
 }
 
@@ -43,6 +49,7 @@ func LoadFromEnv() (*Config, error) {
 		CampusName:    getEnv("WURZBURG_CAMPUS_NAME", "Würzburg"),
 		Timezone:      getEnv("WURZBURG_TIMEZONE", "Asia/Taipei"),
 		AppEnv:        getEnv("WURZBURG_ENV", "production"),
+		ExtraCAFile:   strings.TrimSpace(getEnv(tlsutil.EnvExtraCAFile, "")),
 	}
 
 	proxies, err := ParseTrustedProxies(os.Getenv("WURZBURG_TRUSTED_PROXIES"))
@@ -54,16 +61,18 @@ func LoadFromEnv() (*Config, error) {
 	return cfg, nil
 }
 
-// DSN 產出適用於 MariaDB/MySQL 連線的 Data Source Name。
+// DSN 使用 go-sql-driver/mysql 的 FormatDSN 組裝連線字串，確保含特殊字元之密碼可安全解析。
 func (c *Config) DSN() string {
-	return fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=true&loc=UTC",
-		c.DBUser,
-		c.DBPassword,
-		c.DBHost,
-		c.DBPort,
-		c.DBName,
-	)
+	mc := mysql.NewConfig()
+	mc.User = c.DBUser
+	mc.Passwd = c.DBPassword
+	mc.Net = "tcp"
+	mc.Addr = net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort))
+	mc.DBName = c.DBName
+	mc.ParseTime = true
+	mc.Loc = time.UTC
+	mc.Collation = "utf8mb4_unicode_ci"
+	return mc.FormatDSN()
 }
 
 func getEnv(key, defaultVal string) string {

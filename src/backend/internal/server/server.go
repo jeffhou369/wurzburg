@@ -85,7 +85,7 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	r.Use(clientIPMiddleware(s.cfg.TrustedProxies))
 	r.Use(middleware.Recoverer)
 
-	// 健康檢查端點（不需身分驗證，不含機敏資料）
+	// 健康探測不需要工作階段；即使請求帶有 Cookie，也不先查詢資料庫驗證身分。
 	r.Get("/healthz", s.handleHealthz)
 	r.Get("/api/v1/health", s.handleDetailedHealth)
 
@@ -96,8 +96,6 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 		s.apiRouter = api
 		api.Use(auth.AuthenticateMiddleware(s.Sessions, s.Settings, allowTestHeaders))
 		api.Use(auth.CSRFMiddleware)
-
-		api.Get("/health", s.handleDetailedHealth)
 
 		// 內建權限檢測示範端點（供基礎測試與診斷使用）
 		api.With(auth.RequireAuth).Get("/auth/check", func(w http.ResponseWriter, r *http.Request) {

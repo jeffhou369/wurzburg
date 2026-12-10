@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"log/slog"
+	"sync"
+	"time"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/accounts"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
@@ -39,6 +41,9 @@ type Modules struct {
 	Notifications *notifications.SchedulerTracker
 	// Maintenance 的 Tick 依時鐘觸發每日維護（自動清除）。
 	Maintenance *purge.MaintenanceScheduler
+
+	loopsOnce sync.Once
+	loopsDone chan struct{}
 }
 
 // Mount 建立所有業務功能模組並把路由掛載到 srv。
@@ -101,9 +106,73 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 }
 
 // StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢、通知排程與每日維護。
-// 各迴圈在 ctx 結束時停止。
+// 各迴圈在 ctx 結束時停止，可透過 Wait 等待全部背景任務安全收束。
 func (m *Modules) StartBackgroundLoops(ctx context.Context) {
-	go m.Scheduler.StartBackgroundLoop(ctx)
-	go m.Notifications.StartBackgroundLoop(ctx)
-	go m.Maintenance.StartBackgroundLoop(ctx)
+	var loops []func(context.Context)
+	if m.Scheduler != nil {
+		loops = append(loops, m.Scheduler.StartBackgroundLoop)
+	}
+	if m.Notifications != nil {
+		loops = append(loops, m.Notifications.StartBackgroundLoop)
+	}
+	if m.Maintenance != nil {
+		loops = append(loops, m.Maintenance.StartBackgroundLoop)
+	}
+	m.startLoops(ctx, loops...)
+}
+
+func (m *Modules) startLoops(ctx context.Context, loops ...func(context.Context)) <-chan struct{} {
+	m.loopsOnce.Do(func() {
+		m.loopsDone = make(chan struct{})
+		if len(loops) == 0 {
+			close(m.loopsDone)
+			return
+		}
+
+		var wg sync.WaitGroup
+		for _, loop := range loops {
+			if loop == nil {
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				loop(ctx)
+			}()
+		}
+		// 登錄完畢才等待；重複呼叫 Wait 只共用完成訊號，不另外建立 goroutine。
+		go func() {
+			wg.Wait()
+			close(m.loopsDone)
+		}()
+	})
+	return m.loopsDone
+}
+
+// Wait 在背景 context 已取消且 HTTP 已排空後，等待迴圈和已受理的手動同步結束。
+// 若尚未啟動迴圈，Wait 會封住迴圈入口。若 ctx 先到期則回傳其錯誤。
+func (m *Modules) Wait(ctx context.Context) error {
+	select {
+	case <-m.startLoops(ctx):
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if m.Scheduler == nil {
+		return nil
+	}
+
+	// 同步端點在回應前即標記進行中，輪次收尾後才清除。HTTP 排空後不再有新的手動同步。
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		inProgress, _, _, _ := m.Scheduler.Status()
+		if !inProgress {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
