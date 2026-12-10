@@ -8,6 +8,14 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # 入口程式需存取並調整既有資料檔的擁有者，再切換至 mysql 帳號。
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
     mem_limit: 1g
     cpus: 2.0
     logging:
@@ -73,10 +81,15 @@ services:
       # 選用：園區內部額外 CA 憑證檔路徑（PEM 格式，附加至系統根憑證信任庫，供 AD LDAPS／StartTLS 與 SMTP TLS 使用）。
       # 若設定此變數，請同時取消下方 volumes 註解以將憑證掛載至容器內對應路徑。
       WURZBURG_EXTRA_CA_FILE: ${WURZBURG_EXTRA_CA_FILE:-}
-    # 選用：掛載園區內部 CA 憑證檔（不預設啟用，避免未建檔時啟動失敗）。
-    # 於啟用 SELinux 的主機（如 RHEL 9+），請將掛載旗標改為 :ro,Z。
+    # 選用：先備妥園區內部 CA 憑證檔，確保容器的 UID 10001 可讀，再取消下列掛載設定的註解。
     # volumes:
-    #   - ./certs/campus-ca.crt:/etc/wurzburg/certs/campus-ca.crt:ro
+    #   - type: bind
+    #     source: ./certs/campus-ca.crt
+    #     target: /etc/wurzburg/certs/campus-ca.crt
+    #     read_only: true
+    #     bind:
+    #       create_host_path: false
+    #       selinux: Z  # 等同 :ro,Z 的私人標籤；不需重新標記時可省略此行。
     networks:
       - wurzburg-net
       - wurzburg-db-net
