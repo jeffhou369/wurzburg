@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/xuri/excelize/v2"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
@@ -212,35 +211,91 @@ type ipRecordDTO struct {
 	LastSeenAt       time.Time  `json:"last_seen_at"`
 }
 
-func (h *Handler) queryRecords(ctx context.Context, f FilterParams, userID int64, paginate bool) ([]ipRecordDTO, int, error) {
+const ipRecordSelectSQL = `SELECT r.id, r.ip_address, r.mac_address, r.subnet_id, sub.cidr,
+                            r.vendor_name, r.device_type, r.hostname,
+                            r.owner_user_id, COALESCE(u.username, ''), COALESCE(u.display_name, ''),
+                            r.owner_mail, COALESCE(r.notes, ''),
+                            r.expires_at, r.first_seen_at, r.last_seen_at,
+                            (SELECT COUNT(*) FROM arp_sightings s WHERE s.ip_record_id = r.id) AS sight_cnt,
+                            EXISTS (SELECT 1 FROM ip_conflicts c WHERE c.ip_record_id = r.id AND c.status IN ('open', 'in_progress')) AS has_conf,
+                            COALESCE((SELECT GROUP_CONCAT(DISTINCT sw.name) FROM arp_sightings s JOIN switches sw ON s.switch_id = sw.id WHERE s.ip_record_id = r.id), ''),
+                            COALESCE((SELECT GROUP_CONCAT(DISTINCT s.if_name) FROM arp_sightings s WHERE s.ip_record_id = r.id AND s.if_name != ''), '')
+                     FROM ip_records r
+                     JOIN subnets sub ON r.subnet_id = sub.id
+                     LEFT JOIN users u ON r.owner_user_id = u.id`
+
+type recordQuery struct {
+	whereSQL    string
+	orderSQL    string
+	args        []any
+	now         time.Time
+	loc         *time.Location
+	advanceDays int
+}
+
+func (h *Handler) newRecordQuery(ctx context.Context, f FilterParams, userID int64) recordQuery {
 	now := h.clock.Now()
 	advanceDays := 14
 	if h.settings != nil {
 		advanceDays = h.settings.GetInt(ctx, "expiry_advance_days", 14)
 	}
-
 	loc := h.campusLocation(ctx)
 	whereSQL, args := h.buildWhereClause(f, userID, now, state.ExpiringSoonBefore(now, loc, advanceDays))
+	return recordQuery{
+		whereSQL:    whereSQL,
+		orderSQL:    buildOrderClause(f.SortBy, f.SortDir),
+		args:        args,
+		now:         now,
+		loc:         loc,
+		advanceDays: advanceDays,
+	}
+}
 
+func (q recordQuery) selectSQL() string {
+	return ipRecordSelectSQL + q.whereSQL + q.orderSQL
+}
+
+func (q recordQuery) scan(rows *sql.Rows) (ipRecordDTO, error) {
+	var dto ipRecordDTO
+	var ownerID sql.NullInt64
+	var expAt sql.NullTime
+	var sightCnt int
+	var swNamesStr, ifNamesStr string
+
+	if err := rows.Scan(
+		&dto.ID, &dto.IPAddress, &dto.MACAddress, &dto.SubnetID, &dto.SubnetCIDR,
+		&dto.VendorName, &dto.DeviceType, &dto.Hostname,
+		&ownerID, &dto.OwnerUsername, &dto.OwnerDisplayName,
+		&dto.OwnerMail, &dto.Notes,
+		&expAt, &dto.FirstSeenAt, &dto.LastSeenAt,
+		&sightCnt, &dto.HasConflict,
+		&swNamesStr, &ifNamesStr,
+	); err != nil {
+		return ipRecordDTO{}, err
+	}
+
+	if expAt.Valid {
+		dto.ExpiresAt = &expAt.Time
+	}
+	computed := state.Compute(sightCnt, ownerID.Valid, dto.ExpiresAt, dto.HasConflict, q.advanceDays, q.now, q.loc)
+	dto.Presence = string(computed.Presence)
+	dto.Registration = string(computed.Registration)
+	dto.ExpiringSoon = computed.ExpiringSoon
+	dto.StateLabel = computed.Label
+	dto.SwitchNames = splitNonEmpty(swNamesStr)
+	dto.IfNames = splitNonEmpty(ifNamesStr)
+	return dto, nil
+}
+
+func (h *Handler) queryRecords(ctx context.Context, f FilterParams, userID int64, paginate bool) ([]ipRecordDTO, int, error) {
+	q := h.newRecordQuery(ctx, f, userID)
 	var totalItems int
-	countSQL := `SELECT COUNT(*) FROM ip_records r LEFT JOIN users u ON r.owner_user_id = u.id` + whereSQL
-	if err := h.db.QueryRowContext(ctx, countSQL, args...).Scan(&totalItems); err != nil {
+	countSQL := `SELECT COUNT(*) FROM ip_records r LEFT JOIN users u ON r.owner_user_id = u.id` + q.whereSQL
+	if err := h.db.QueryRowContext(ctx, countSQL, q.args...).Scan(&totalItems); err != nil {
 		return nil, 0, err
 	}
 
-	querySQL := `SELECT r.id, r.ip_address, r.mac_address, r.subnet_id, sub.cidr,
-	                    r.vendor_name, r.device_type, r.hostname,
-	                    r.owner_user_id, COALESCE(u.username, ''), COALESCE(u.display_name, ''),
-	                    r.owner_mail, COALESCE(r.notes, ''),
-	                    r.expires_at, r.first_seen_at, r.last_seen_at,
-	                    (SELECT COUNT(*) FROM arp_sightings s WHERE s.ip_record_id = r.id) AS sight_cnt,
-	                    EXISTS (SELECT 1 FROM ip_conflicts c WHERE c.ip_record_id = r.id AND c.status IN ('open', 'in_progress')) AS has_conf,
-	                    COALESCE((SELECT GROUP_CONCAT(DISTINCT sw.name) FROM arp_sightings s JOIN switches sw ON s.switch_id = sw.id WHERE s.ip_record_id = r.id), ''),
-	                    COALESCE((SELECT GROUP_CONCAT(DISTINCT s.if_name) FROM arp_sightings s WHERE s.ip_record_id = r.id AND s.if_name != ''), '')
-	             FROM ip_records r
-	             JOIN subnets sub ON r.subnet_id = sub.id
-	             LEFT JOIN users u ON r.owner_user_id = u.id` + whereSQL + buildOrderClause(f.SortBy, f.SortDir)
-
+	querySQL, args := q.selectSQL(), q.args
 	if paginate {
 		offset := (f.Page - 1) * f.PageSize
 		querySQL += ` LIMIT ? OFFSET ?`
@@ -253,45 +308,16 @@ func (h *Handler) queryRecords(ctx context.Context, f FilterParams, userID int64
 	}
 	defer func() { _ = rows.Close() }()
 
+	// 維持清單與批次選取的既有語意：略過無法掃描的列，迭代中斷時回傳已讀取的列。
+	// 匯出另行檢查逐列錯誤，不會以不完整的資料產生下載。
 	items := make([]ipRecordDTO, 0)
 	for rows.Next() {
-		var dto ipRecordDTO
-		var ownerID sql.NullInt64
-		var expAt sql.NullTime
-		var sightCnt int
-		var swNamesStr, ifNamesStr string
-
-		if err := rows.Scan(
-			&dto.ID, &dto.IPAddress, &dto.MACAddress, &dto.SubnetID, &dto.SubnetCIDR,
-			&dto.VendorName, &dto.DeviceType, &dto.Hostname,
-			&ownerID, &dto.OwnerUsername, &dto.OwnerDisplayName,
-			&dto.OwnerMail, &dto.Notes,
-			&expAt, &dto.FirstSeenAt, &dto.LastSeenAt,
-			&sightCnt, &dto.HasConflict,
-			&swNamesStr, &ifNamesStr,
-		); err != nil {
+		dto, err := q.scan(rows)
+		if err != nil {
 			continue
 		}
-
-		var expPtr *time.Time
-		if expAt.Valid {
-			t := expAt.Time
-			expPtr = &t
-			dto.ExpiresAt = &t
-		}
-
-		computed := state.Compute(sightCnt, ownerID.Valid, expPtr, dto.HasConflict, advanceDays, now, loc)
-		dto.Presence = string(computed.Presence)
-		dto.Registration = string(computed.Registration)
-		dto.ExpiringSoon = computed.ExpiringSoon
-		dto.StateLabel = computed.Label
-
-		dto.SwitchNames = splitNonEmpty(swNamesStr)
-		dto.IfNames = splitNonEmpty(ifNamesStr)
-
 		items = append(items, dto)
 	}
-
 	return items, totalItems, nil
 }
 
@@ -334,79 +360,6 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 			"total_pages": totalPages,
 		},
 	})
-}
-
-func (h *Handler) handleExportExcel(w http.ResponseWriter, r *http.Request) {
-	u := auth.UserFromContext(r.Context())
-	f := parseFiltersFromRequest(r)
-
-	items, _, err := h.queryRecords(r.Context(), f, u.ID, false)
-	if err != nil {
-		auth.WriteError(w, http.StatusInternalServerError, "db_error", "匯出查詢失敗")
-		return
-	}
-
-	loc := h.campusLocation(r.Context())
-	tzName := loc.String()
-
-	xf := excelize.NewFile()
-	defer func() { _ = xf.Close() }()
-	sheet := "IP管理表"
-	_ = xf.SetSheetName("Sheet1", sheet)
-
-	headers := []string{"狀態", "IP 位址", "MAC 位址", "廠商", "裝置類型", "主機名稱", "網段", "交換器", "介面", "擁有者", "擁有者信箱", "備註", "到期日", "最後見到"}
-	for idx, hText := range headers {
-		cell, _ := excelize.CoordinatesToCellName(idx+1, 1)
-		_ = xf.SetCellStr(sheet, cell, hText)
-	}
-
-	for rowIdx, item := range items {
-		rNum := rowIdx + 2
-		expStr := ""
-		if item.ExpiresAt != nil {
-			expStr = item.ExpiresAt.In(loc).Format("2006-01-02 15:04") + " " + tzName
-		}
-		lastSeenStr := item.LastSeenAt.In(loc).Format("2006-01-02 15:04") + " " + tzName
-
-		vals := []string{
-			item.StateLabel,
-			item.IPAddress,
-			item.MACAddress,
-			sanitizeExcelCell(item.VendorName),
-			sanitizeExcelCell(item.DeviceType),
-			sanitizeExcelCell(item.Hostname),
-			item.SubnetCIDR,
-			sanitizeExcelCell(strings.Join(item.SwitchNames, ", ")),
-			sanitizeExcelCell(strings.Join(item.IfNames, ", ")),
-			sanitizeExcelCell(item.OwnerUsername),
-			sanitizeExcelCell(item.OwnerMail),
-			sanitizeExcelCell(item.Notes),
-			expStr,
-			lastSeenStr,
-		}
-		for cIdx, v := range vals {
-			cell, _ := excelize.CoordinatesToCellName(cIdx+1, rNum)
-			_ = xf.SetCellStr(sheet, cell, v)
-		}
-	}
-
-	filename := fmt.Sprintf("wurzburg-ips-%s.xlsx", h.clock.Now().In(loc).Format("20060102-150405"))
-	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.WriteHeader(http.StatusOK)
-	_ = xf.Write(w)
-}
-
-func sanitizeExcelCell(val string) string {
-	if val == "" {
-		return ""
-	}
-	switch val[0] {
-	case '=', '+', '-', '@':
-		return "'" + val
-	default:
-		return val
-	}
 }
 
 func (h *Handler) handleGetDetail(w http.ResponseWriter, r *http.Request) {
