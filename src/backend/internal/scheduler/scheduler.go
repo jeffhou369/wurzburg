@@ -49,6 +49,7 @@ type Scheduler struct {
 	roundIncomplete bool
 	lastSyncAt      *time.Time
 	lastSyncSuccess bool
+	unrestoredPolls map[int64]unrestoredPoll // 受 mu 保護；每筆 VRF 至多保留一個未確認復原的輪次。
 }
 
 // New 建立可獨立使用的排程器，呼叫 Stop 可取消輪次並封住受理入口。
@@ -410,7 +411,7 @@ func (s *Scheduler) loadEnabledBatches(ctx context.Context) ([]switchBatch, erro
 			&in.VRFName, &in.SNMPContext, &commEnc,
 			&in.V3Username, &in.V3AuthProto, &authPassEnc, &in.V3PrivProto, &privPassEnc,
 		); err != nil {
-			continue
+			return nil, err
 		}
 		if h := s.cipher; h != nil {
 			if commEnc != "" {
@@ -429,9 +430,14 @@ func (s *Scheduler) loadEnabledBatches(ctx context.Context) ([]switchBatch, erro
 		batchMap[in.SwitchID] = append(batchMap[in.SwitchID], in)
 	}
 
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	var batches []switchBatch
 	for _, swID := range order {
 		batches = append(batches, switchBatch{switchID: swID, inputs: batchMap[swID]})
 	}
+	// 只有完整清單才能確認未列出的設定已不存在或不再啟用。
+	s.pruneUnrestoredPolls(batches)
 	return batches, nil
 }

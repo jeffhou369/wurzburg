@@ -59,12 +59,78 @@ func (s *Scheduler) restorePending(ctx context.Context, input interfaces.VRFRead
 	return err
 }
 
+type unrestoredPoll struct {
+	switchID int64
+	revision int64
+	owner    [16]byte
+}
+
+func (p unrestoredPoll) matches(input interfaces.VRFReadInput) bool {
+	return p.switchID == input.SwitchID && p.revision == input.ConfigRevision
+}
+
+func (s *Scheduler) pruneUnrestoredPolls(batches []switchBatch) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.unrestoredPolls) == 0 {
+		return
+	}
+	var current map[int64]unrestoredPoll
+	for _, batch := range batches {
+		for _, input := range batch.inputs {
+			if p, ok := s.unrestoredPolls[input.VRFConfigID]; ok && p.matches(input) {
+				if current == nil {
+					current = make(map[int64]unrestoredPoll)
+				}
+				current[input.VRFConfigID] = p
+			}
+		}
+	}
+	// 設定變更（含停用）會推進修訂號並重設狀態；刪除的設定也不必再送寫入。
+	s.unrestoredPolls = current
+}
+
+func (s *Scheduler) retryPollRestore(ctx context.Context, input interfaces.VRFReadInput) error {
+	id := input.VRFConfigID
+	s.mu.Lock()
+	p, ok := s.unrestoredPolls[id]
+	s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	if p.matches(input) {
+		// 每輪僅重試一次，不在持鎖時等資料庫。成功回覆的零列也表示已無這筆可復原的 running。
+		if err := s.restorePending(ctx, input, p.owner[:]); err != nil {
+			return err
+		}
+	}
+	// 輪次不重疊，且同一筆設定在輪次內只由一個工作處理，不會刪到其他工作的紀錄。
+	s.mu.Lock()
+	delete(s.unrestoredPolls, id)
+	if len(s.unrestoredPolls) == 0 {
+		s.unrestoredPolls = nil
+	}
+	s.mu.Unlock()
+	return nil
+}
+
 // pollOneWithRetry 讀取單一 VRF。未取消的讀取錯誤立即重試一次。
 // 只有已確認結案的成功或失敗才送整併；失效、取消或無法登記的輪次都不送。
 func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFReadInput) (_ *interfaces.PollOutput, _ bool, storeErr error) {
 	if ctx.Err() != nil {
 		return nil, false, nil
 	}
+	writeError := func(op string, err error) error {
+		slog.ErrorContext(ctx, op, "vrf_config_id", input.VRFConfigID, "error", err)
+		return fmt.Errorf("%s（VRF %d）: %w", op, input.VRFConfigID, err)
+	}
+	if err := s.retryPollRestore(ctx, input); err != nil {
+		return nil, false, writeError("再次復原 VRF 輪詢狀態失敗", err)
+	}
+	if ctx.Err() != nil {
+		return nil, false, nil
+	}
+
 	var owner [16]byte
 	if _, err := rand.Read(owner[:]); err != nil {
 		return nil, false, fmt.Errorf("產生 VRF 輪詢識別碼失敗（VRF %d）: %w", input.VRFConfigID, err)
@@ -72,14 +138,16 @@ func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFRe
 
 	startedAt := s.clock.Now().UTC().Truncate(time.Second)
 	needsRestore := true
-	writeError := func(op string, err error) error {
-		slog.ErrorContext(ctx, op, "vrf_config_id", input.VRFConfigID, "error", err)
-		return fmt.Errorf("%s（VRF %d）: %w", op, input.VRFConfigID, err)
-	}
 	defer func() {
 		if needsRestore {
 			// 未收到寫入確認時，遠端可能已套用。只復原仍屬於這一輪的 running。
 			if err := s.restorePending(ctx, input, owner[:]); err != nil {
+				s.mu.Lock()
+				if s.unrestoredPolls == nil {
+					s.unrestoredPolls = make(map[int64]unrestoredPoll)
+				}
+				s.unrestoredPolls[input.VRFConfigID] = unrestoredPoll{switchID: input.SwitchID, revision: input.ConfigRevision, owner: owner}
+				s.mu.Unlock()
 				storeErr = errors.Join(storeErr, writeError("復原 VRF 輪詢狀態失敗", err))
 			}
 		}
