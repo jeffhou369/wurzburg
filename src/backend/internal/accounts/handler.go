@@ -50,6 +50,11 @@ func NewHandler(
 	}
 }
 
+// CleanupLoginRateLimits 清除已無有效嘗試的來源，由既有維護排程呼叫。
+func (h *Handler) CleanupLoginRateLimits() {
+	h.rateLimiter.Cleanup()
+}
+
 func (h *Handler) SetAuthSource(src interfaces.AuthSource) {
 	h.authSource = src
 }

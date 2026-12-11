@@ -37,7 +37,7 @@ type Modules struct {
 	Scheduler *scheduler.Scheduler
 	// Notifications 的 Tick 依時鐘觸發到期的通知工作（未登記彙整、每週總表、到期催認）。
 	Notifications *notifications.SchedulerTracker
-	// Maintenance 的 Tick 依時鐘觸發每日維護（自動清除）。
+	// Maintenance 的 Tick 清理工作階段與登入限流，並依園區日期觸發 IP 紀錄自動清除。
 	Maintenance *purge.MaintenanceScheduler
 }
 
@@ -93,14 +93,16 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 		wizardHandler,
 	)
 
+	maintenance := purge.NewMaintenanceScheduler(purgeSvc, clk)
+	maintenance.SetLoginRateCleanup(accountsHandler.CleanupLoginRateLimits)
 	return &Modules{
 		Scheduler:     sched,
 		Notifications: notifTracker,
-		Maintenance:   purge.NewMaintenanceScheduler(purgeSvc, clk),
+		Maintenance:   maintenance,
 	}
 }
 
-// StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢、通知排程與每日維護。
+// StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢、通知排程與定期維護。
 // 各迴圈在 ctx 結束時停止。
 func (m *Modules) StartBackgroundLoops(ctx context.Context) {
 	go m.Scheduler.StartBackgroundLoop(ctx)

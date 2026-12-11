@@ -2,6 +2,7 @@ package purge
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -9,13 +10,13 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 )
 
-// MaintenanceScheduler 在獨立背景工作清除未登記離線紀錄，不等待 SMTP 或採集。
-// Tick 與正式背景迴圈共用到期判斷，僅成功後標記該園區日期已完成。
+// MaintenanceScheduler 在既有背景迴圈清理工作階段與登入限流，並依園區日期清除未登記離線紀錄。
 type MaintenanceScheduler struct {
-	service *Service
-	clock   clock.Clock
-	mu      sync.Mutex
-	lastDay string
+	service          *Service
+	clock            clock.Clock
+	mu               sync.Mutex
+	lastDay          string
+	cleanupLoginRate func()
 }
 
 func NewMaintenanceScheduler(service *Service, clk clock.Clock) *MaintenanceScheduler {
@@ -25,12 +26,31 @@ func NewMaintenanceScheduler(service *Service, clk clock.Clock) *MaintenanceSche
 	return &MaintenanceScheduler{service: service, clock: clk}
 }
 
+// SetLoginRateCleanup 接上同一服務的登入限流清理，不另開背景迴圈。
+func (s *MaintenanceScheduler) SetLoginRateCleanup(cleanup func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cleanupLoginRate = cleanup
+}
+
 func (s *MaintenanceScheduler) Tick(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.cleanupLoginRate != nil {
+		s.cleanupLoginRate()
+	}
 	if s.service == nil {
 		return nil
 	}
+	// 工作階段每輪處理一批；不受 IP 清除開關、園區日期或前一輪失敗影響。
+	sessionErr := s.service.cleanupExpiredSessions(ctx)
+	return errors.Join(sessionErr, s.tickIPPurge(ctx))
+}
+
+func (s *MaintenanceScheduler) tickIPPurge(ctx context.Context) error {
 	tz, err := s.service.settings.Get(ctx, "timezone")
 	if err != nil {
 		return err
