@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -17,7 +18,9 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 	"github.com/jeffhou369/wurzburg/backend/internal/config"
 	"github.com/jeffhou369/wurzburg/backend/internal/database"
+	"github.com/jeffhou369/wurzburg/backend/internal/scheduler"
 	"github.com/jeffhou369/wurzburg/backend/internal/server"
+	"github.com/jeffhou369/wurzburg/backend/internal/tlsutil"
 	"github.com/jeffhou369/wurzburg/backend/migrations"
 )
 
@@ -83,33 +86,34 @@ func run() error {
 	defer cancel()
 
 	clk := clock.NewRealClock()
-
-	var db *sql.DB
-	db, err = database.Connect(ctx, cfg.DSN())
+	db, rootCAs, err := connectStartupDB(ctx, cfg, database.ConnectWithRetry)
 	if err != nil {
-		slog.Warn("目前無法連線至 MariaDB，稍後將於背景重試，伺服器先以降級模式啟動", "error", err)
-	} else {
-		defer func() { _ = db.Close() }()
-		if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
-			return fmt.Errorf("套用資料庫遷移失敗: %w", err)
-		}
-		if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
-			return fmt.Errorf("建立初始管理員失敗: %w", err)
-		}
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
+		return fmt.Errorf("套用資料庫遷移失敗: %w", err)
+	}
+	if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
+		return fmt.Errorf("建立初始管理員失敗: %w", err)
+	}
+	if err := scheduler.RecoverInterruptedPolls(ctx, db); err != nil {
+		return fmt.Errorf("復原中斷的輪詢狀態失敗: %w", err)
 	}
 
 	srv := server.New(cfg, db, clk)
-	modules := app.Mount(ctx, srv, db, clk)
-	if db != nil {
-		modules.StartBackgroundLoops(ctx)
-	}
+	bgCtx, bgCancel := context.WithCancel(ctx)
+	defer bgCancel()
+	modules := app.MountWithADRoots(bgCtx, srv, db, clk, rootCAs)
+	modules.StartBackgroundLoops(bgCtx)
 
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           srv.Router(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -121,18 +125,49 @@ func run() error {
 		}
 	}()
 
+	var serveErr error
+	shutdownTimeout := 20 * time.Second
 	select {
 	case err := <-serverErr:
-		return fmt.Errorf("HTTP 伺服器異常終止: %w", err)
+		serveErr = fmt.Errorf("HTTP 伺服器異常終止: %w", err)
+		shutdownTimeout = 15 * time.Second
 	case <-ctx.Done():
-		slog.Info("接收到停止信號，正在優雅關閉伺服器...")
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer shutdownCancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return fmt.Errorf("伺服器優雅關閉超時: %w", err)
-		}
-		slog.Info("Würzburg 伺服器已正常停止")
+		slog.Info("接收到停止訊號，正在優雅關閉伺服器...")
 	}
 
+	bgCancel()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer shutdownCancel()
+	// 背景 context 取消後不再受理輪次；排空 HTTP 後再等已登錄輪次與背景迴圈退出。
+	httpErr := httpServer.Shutdown(shutdownCtx)
+	if httpErr != nil {
+		httpErr = errors.Join(httpErr, httpServer.Close())
+	}
+	waitErr := modules.Wait(shutdownCtx)
+	if err := errors.Join(httpErr, waitErr); err != nil {
+		return errors.Join(serveErr, fmt.Errorf("伺服器優雅關閉未完全完成: %w", err))
+	}
+	if serveErr != nil {
+		return serveErr
+	}
+	slog.Info("Würzburg 伺服器已正常停止")
 	return nil
+}
+
+func connectStartupDB(ctx context.Context, cfg *config.Config, connect func(context.Context, string, time.Duration) (*sql.DB, error)) (*sql.DB, *x509.CertPool, error) {
+	// 先驗證園區額外 CA，再嘗試連線；設定錯誤不能被資料庫的退避等待掩蓋。
+	if err := tlsutil.ValidateExtraCAFile(cfg.ExtraCAFile); err != nil {
+		return nil, nil, fmt.Errorf("園區額外 CA 憑證設定無效: %w", err)
+	}
+	rootCAs, err := tlsutil.LoadRootCAs(cfg.ExtraCAFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("載入園區額外 CA 憑證失敗: %w", err)
+	}
+
+	// 30 秒是完整連線預算，包含單次探測與退避等待。
+	db, err := connect(ctx, cfg.DSN(), 30*time.Second)
+	if err != nil {
+		return nil, nil, fmt.Errorf("無法連線至 MariaDB，拒絕啟動: %w", err)
+	}
+	return db, rootCAs, nil
 }

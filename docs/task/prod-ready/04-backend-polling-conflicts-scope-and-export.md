@@ -39,6 +39,8 @@ Blocked by: 01
 
 ## Comments
 
+- 契約補充：`POST /api/v1/sync/trigger` 明列 `409 sync_in_progress` 與 `503 shutting_down`，兩者皆使用共用 `ErrorResponse`。
+
 ## 參考
 
 - `docs/plan/prod-readiness.md`（決策 D-5）
