@@ -1,0 +1,41 @@
+# 版本控制、協作與系統檔案
+**/.git
+.gitignore
+**/.teamwork
+**/.DS_Store
+
+# 機敏設定、憑證與私鑰（**/ 同時涵蓋根目錄與子目錄）
+**/.env*
+**/.ssh
+**/*.key
+**/*.pem
+**/*.crt
+**/*.cer
+**/*.p12
+**/*.pfx
+**/*.ppk
+
+# 本機日誌與輪轉檔
+**/logs
+**/*.log
+**/*.log.*
+
+# 前端本機相依與建置暫存（避免宿主機跨平台 node_modules 覆蓋容器內 npm ci 結果）
+**/node_modules
+src/frontend/.angular
+src/frontend/dist
+
+# 後端本機編譯與內嵌靜態產物（保留 .gitkeep 維持目錄存在）
+src/backend/wurzburg
+src/backend/internal/static/dist/*
+!src/backend/internal/static/dist/.gitkeep
+
+# 測試、文件、CI 與開發工具暫存目錄
+.github/
+.playwright-cli
+**/.playwright-cli
+.project-memory
+docs/
+test/
+design-system/
+infra/

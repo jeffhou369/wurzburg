@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
+	"github.com/jeffhou369/wurzburg/backend/internal/requestmeta"
 )
 
 const CookieName = "wurzburg_session"
@@ -147,13 +148,12 @@ func hashToken(token string) string {
 
 // SetSessionCookie 將 token 寫入 HttpOnly Cookie，若為 HTTPS 則設定 Secure。
 func SetSessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAgeSeconds int) {
-	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	http.SetCookie(w, &http.Cookie{
 		Name:     CookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   isSecure,
+		Secure:   requestmeta.IsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   maxAgeSeconds,
 	})
