@@ -20,7 +20,7 @@ const vendorNameLimit = 150
 
 var ieeeHeader = []string{"Registry", "Assignment", "Organization Name", "Organization Address"}
 
-// ParseOUI 支援專案的二欄／三欄格式與標準 IEEE MA-L CSV。
+// ParseOUI 支援專案的二欄／三欄格式與標準 IEEE MA-L、MA-M、MA-S CSV。
 func ParseOUI(r io.Reader) ([]Entry, error) {
 	return parseOUI(context.Background(), r)
 }
@@ -51,9 +51,11 @@ func parseOUI(ctx context.Context, r io.Reader) ([]Entry, error) {
 				return nil, fmt.Errorf("第 %d 行欄位數不足", lineNo)
 			}
 			if firstRecord && slices.Equal(cols, ieeeHeader) {
-				return parseIEEEMAL(ctx, input, lineNo)
+				return parseIEEECSV(ctx, input, lineNo)
 			}
-			if !firstRecord || !strings.EqualFold(strings.TrimSpace(cols[0]), "prefix") {
+			// 保留首筆標題，並相容出現在前五個實體行內的舊版自訂標題。
+			isHeader := (firstRecord || lineNo <= 5) && strings.EqualFold(strings.TrimSpace(cols[0]), "prefix")
+			if !isHeader {
 				entry, err := parseCustomEntry(cols, lineNo)
 				if err != nil {
 					return nil, err
@@ -104,7 +106,7 @@ func parseCustomEntry(cols []string, lineNo int) (Entry, error) {
 	return Entry{Prefix: strings.ToUpper(prefix), PrefixLength: bitLen, VendorName: vendor}, nil
 }
 
-func parseIEEEMAL(ctx context.Context, r io.Reader, headerLine int) ([]Entry, error) {
+func parseIEEECSV(ctx context.Context, r io.Reader, headerLine int) ([]Entry, error) {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = len(ieeeHeader)
 	type assignment struct {
@@ -129,11 +131,19 @@ func parseIEEEMAL(ctx context.Context, r io.Reader, headerLine int) ([]Entry, er
 		}
 		lineNo, _ := cr.FieldPos(0)
 		lineNo += headerLine
-		if cols[0] != "MA-L" {
-			return nil, fmt.Errorf("第 %d 行的登錄類別必須為 MA-L", lineNo)
+		var width int
+		switch cols[0] {
+		case "MA-L":
+			width = 6
+		case "MA-M":
+			width = 7
+		case "MA-S":
+			width = 9
+		default:
+			return nil, fmt.Errorf("第 %d 行的登錄類別無效（須為 MA-L、MA-M 或 MA-S）", lineNo)
 		}
-		if len(cols[1]) != 6 || !isASCIIHex(cols[1]) {
-			return nil, fmt.Errorf("第 %d 行的指派前綴必須為六位 ASCII 十六進位數字", lineNo)
+		if len(cols[1]) != width || !isASCIIHex(cols[1]) {
+			return nil, fmt.Errorf("第 %d 行的指派前綴必須為該登錄類別所需的 %d 位 ASCII 十六進位數字", lineNo, width)
 		}
 		if !utf8.ValidString(cols[3]) {
 			return nil, fmt.Errorf("第 %d 行的地址欄位必須為 UTF-8", lineNo)
@@ -146,6 +156,7 @@ func parseIEEEMAL(ctx context.Context, r io.Reader, headerLine int) ([]Entry, er
 			return nil, invalidVendorName(lineNo)
 		}
 
+		// 保留前導零；驗證過的字串長度就是指派長度的一部分，不同長度不會合併。
 		prefix := strings.ToUpper(cols[1])
 		group, ok := assignments[prefix]
 		if !ok {
@@ -158,10 +169,10 @@ func parseIEEEMAL(ctx context.Context, r io.Reader, headerLine int) ([]Entry, er
 		}
 	}
 	if len(assignments) == 0 {
-		return nil, errors.New("OUI 資料檔不含任何 MA-L 項目")
+		return nil, errors.New("OUI 資料檔不含任何 IEEE 指派項目")
 	}
 
-	// 與離線維護工具一致：前綴、同前綴的相異名稱都排序，名稱以「 / 」串接。
+	// 沿用離線 MA-L 轉檔的排序規則：前綴與同前綴的相異名稱都排序，名稱以「 / 」串接。
 	entries := make([]Entry, 0, len(assignments))
 	for _, prefix := range slices.Sorted(maps.Keys(assignments)) {
 		if err := ctx.Err(); err != nil {
@@ -177,7 +188,7 @@ func parseIEEEMAL(ctx context.Context, r io.Reader, headerLine int) ([]Entry, er
 		if !validVendorName(vendor) {
 			return nil, invalidVendorName(group.line)
 		}
-		entries = append(entries, Entry{Prefix: prefix, PrefixLength: 24, VendorName: vendor})
+		entries = append(entries, Entry{Prefix: prefix, PrefixLength: len(prefix) * 4, VendorName: vendor})
 	}
 	return entries, nil
 }
