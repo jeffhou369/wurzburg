@@ -3,6 +3,7 @@ package subnets
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net"
 	"net/http"
 
@@ -47,7 +48,7 @@ func subnetImpact(ctx context.Context, tx *sql.Tx, current scopeRow, target *sco
 	}
 	if target == nil {
 		// 網段刪除後，其閘道會連動移除。其他來源的同位址閘道仍須排除。
-		after.gateways = make(map[string]int64)
+		clear(after.gateways)
 		gwQuery := gatewaysSQL + " WHERE subnet_id <> ?"
 		if lock {
 			gwQuery += shareModeLockSuffix
@@ -60,11 +61,23 @@ func subnetImpact(ctx context.Context, tx *sql.Tx, current scopeRow, target *sco
 	if target != nil && target.cidr != current.cidr {
 		cidrs = append(cidrs, target.cidr)
 	}
-	candidates, err := loadCandidates(ctx, tx, current.id, lock, cidrs...)
+	return loadScopeImpact(ctx, tx, current.id, lock, before, after, cidrs...)
+}
+
+func loadScopeImpact(ctx context.Context, tx *sql.Tx, subnetID int64, lock bool, before, after *Snapshot, cidrs ...string) (scopeImpact, error) {
+	candidates, err := loadCandidates(ctx, tx, subnetID, lock, cidrs...)
 	if err != nil {
-		return result, err
+		return scopeImpact{}, err
 	}
-	result.moved = make(map[int64][]int64)
+	impact, err := compareScopeCandidates(subnetID, before, after, candidates)
+	if err != nil {
+		return scopeImpact{}, err
+	}
+	return impact, fillOwnerUsernames(ctx, tx, impact.deleted)
+}
+
+func compareScopeCandidates(subnetID int64, before, after *Snapshot, candidates []affectedRecord) (scopeImpact, error) {
+	result := scopeImpact{moved: make(map[int64][]int64)}
 	for _, rec := range candidates {
 		previous, err := before.ResolveIP(rec.ip)
 		if err != nil {
@@ -74,7 +87,7 @@ func subnetImpact(ctx context.Context, tx *sql.Tx, current scopeRow, target *sco
 		if err != nil {
 			return result, err
 		}
-		if rec.subnetID != current.id && previous.SubnetID != current.id && following.SubnetID != current.id {
+		if rec.subnetID != subnetID && previous.SubnetID != subnetID && following.SubnetID != subnetID {
 			continue
 		}
 		if !following.ShouldHaveRecord {
@@ -83,7 +96,7 @@ func subnetImpact(ctx context.Context, tx *sql.Tx, current scopeRow, target *sco
 			result.moved[following.SubnetID] = append(result.moved[following.SubnetID], rec.id)
 		}
 	}
-	return result, fillOwnerUsernames(ctx, tx, result.deleted)
+	return result, nil
 }
 
 func (s *ScopeService) moveRecords(ctx context.Context, tx *sql.Tx, moves map[int64][]int64) error {
@@ -91,8 +104,8 @@ func (s *ScopeService) moveRecords(ctx context.Context, tx *sql.Tx, moves map[in
 		for _, chunk := range sqlutil.Chunk(ids, scopeDeleteChunk) {
 			args := []any{subnetID, s.clock.Now()}
 			args = append(args, sqlutil.Args(chunk)...)
-			if _, err := tx.ExecContext(ctx, `UPDATE ip_records SET subnet_id=?,updated_at=? WHERE id IN (`+sqlutil.Placeholders(len(chunk))+`)`, args...); err != nil {
-				return err
+			if err := execExpectedScopeRows(ctx, tx, len(chunk), `UPDATE ip_records SET subnet_id=?,updated_at=? WHERE id IN (`+sqlutil.Placeholders(len(chunk))+`)`, args...); err != nil {
+				return fmt.Errorf("重新歸屬 IP 紀錄失敗: %w", err)
 			}
 		}
 	}
@@ -115,6 +128,33 @@ func clearKnownPrefixes(ctx context.Context, tx *sql.Tx, network *net.IPNet) err
 	for i := range first {
 		last[i] = first[i] | ^network.Mask[i]
 	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM undetermined_prefixes WHERE INET_ATON(ip_address) BETWEEN INET_ATON(?) AND INET_ATON(?)`, first.String(), last.String())
+	return clearKnownPrefixRange(ctx, tx, first.String(), last.String())
+}
+
+func clearKnownPrefixRange(ctx context.Context, tx *sql.Tx, first, last string) error {
+	_, err := execScopeRows(ctx, tx, `DELETE FROM undetermined_prefixes WHERE INET_ATON(ip_address) BETWEEN INET_ATON(?) AND INET_ATON(?)`, first, last)
 	return err
+}
+
+func execScopeRows(ctx context.Context, tx *sql.Tx, query string, args ...any) (int64, error) {
+	res, err := tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("讀取受影響筆數失敗: %w", err)
+	}
+	return n, nil
+}
+
+func execExpectedScopeRows(ctx context.Context, tx *sql.Tx, want int, query string, args ...any) error {
+	n, err := execScopeRows(ctx, tx, query, args...)
+	if err != nil {
+		return err
+	}
+	if n != int64(want) {
+		return fmt.Errorf("預期影響 %d 筆，實際 %d 筆", want, n)
+	}
+	return nil
 }

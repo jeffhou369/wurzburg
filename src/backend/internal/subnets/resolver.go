@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 )
 
 // IPResolutionResult 封裝單一 IPv4 經過網段、排除範圍與閘道判定後的歸屬結果。
@@ -36,7 +37,7 @@ type exclusionEntry struct {
 
 // Snapshot 封裝網段、閘道與排除範圍的記憶體快照，支援高效批次最長前綴比對（LPM）。
 type Snapshot struct {
-	gateways   map[string]int64
+	gateways   map[uint32]int64
 	subnets    []subnetEntry
 	exclusions map[int64][]exclusionEntry
 }
@@ -49,7 +50,7 @@ func (s *Snapshot) ResolveIP(ipStr string) (IPResolutionResult, error) {
 	}
 	ipUint := binary.BigEndian.Uint32(parsedIP)
 
-	if gwSubID, ok := s.gateways[ipStr]; ok {
+	if gwSubID, ok := s.gateways[ipUint]; ok {
 		return IPResolutionResult{
 			SubnetID:         gwSubID,
 			IsGateway:        true,
@@ -121,8 +122,8 @@ type scopeRow struct {
 const (
 	lockScopeRowsSQL    = `SELECT id, cidr, state FROM subnets ORDER BY id FOR UPDATE`
 	plainScopeRowsSQL   = `SELECT id, cidr, state FROM subnets ORDER BY id`
-	gatewaysSQL         = `SELECT ip_address, subnet_id FROM subnet_gateways`
-	exclusionsSQL       = `SELECT subnet_id, start_ip, end_ip, reason FROM exclusion_ranges ORDER BY id`
+	gatewaysSQL         = `SELECT id, subnet_id, ip_address FROM subnet_gateways`
+	exclusionsSQL       = `SELECT id, subnet_id, start_ip, end_ip, reason FROM exclusion_ranges ORDER BY id`
 	shareModeLockSuffix = ` LOCK IN SHARE MODE`
 )
 
@@ -157,12 +158,9 @@ func lockScopeRows(ctx context.Context, tx *sql.Tx) ([]scopeRow, error) {
 	return queryScopeRows(ctx, tx, lockScopeRowsSQL)
 }
 
-// loadSnapshot 以給定的網段列載入閘道與排除範圍並組成快照。
-// 任何查詢、Scan、迭代錯誤，以及資料庫中無法解析的 CIDR／IP 都視為錯誤（fail-closed）：
-// 無法確認的範圍資料不可被當成「沒有這筆網段」而靜默略過。
-func loadSnapshot(ctx context.Context, q scopeQuerier, subnetRows []scopeRow, shareLock bool) (*Snapshot, error) {
+func newScopeSnapshot(subnetRows []scopeRow) (*Snapshot, error) {
 	snap := &Snapshot{
-		gateways:   make(map[string]int64),
+		gateways:   make(map[uint32]int64),
 		exclusions: make(map[int64][]exclusionEntry),
 	}
 
@@ -177,61 +175,108 @@ func loadSnapshot(ctx context.Context, q scopeQuerier, subnetRows []scopeRow, sh
 		})
 	}
 
+	return snap, nil
+}
+
+// loadSnapshot 以給定的網段列載入閘道與排除範圍；查詢或資料有誤時不得視為空集合。
+func loadSnapshot(ctx context.Context, q scopeQuerier, subnetRows []scopeRow, shareLock bool) (*Snapshot, error) {
+	snap, err := newScopeSnapshot(subnetRows)
+	if err != nil {
+		return nil, err
+	}
 	suffix := ""
 	if shareLock {
 		suffix = shareModeLockSuffix
 	}
-
 	if err := loadGateways(ctx, q, gatewaysSQL+suffix, snap); err != nil {
 		return nil, fmt.Errorf("載入閘道位址失敗: %w", err)
 	}
-	if err := loadExclusions(ctx, q, exclusionsSQL+suffix, snap); err != nil {
+	if err := readExclusionRows(ctx, q, exclusionsSQL+suffix, snap.addExclusion); err != nil {
 		return nil, fmt.Errorf("載入排除範圍失敗: %w", err)
 	}
 	return snap, nil
 }
 
+type gatewayRow struct {
+	id, subnetID int64
+	ip           netip.Addr
+}
+
+type exclusionRow struct {
+	id, subnetID int64
+	start, end   netip.Addr
+	reason       string
+}
+
+func (s *Snapshot) addGateway(row gatewayRow) {
+	ip := row.ip.As4()
+	s.gateways[binary.BigEndian.Uint32(ip[:])] = row.subnetID
+}
+
+func (s *Snapshot) addExclusion(row exclusionRow) {
+	start, end := row.start.As4(), row.end.As4()
+	s.exclusions[row.subnetID] = append(s.exclusions[row.subnetID], exclusionEntry{
+		startUint: binary.BigEndian.Uint32(start[:]),
+		endUint:   binary.BigEndian.Uint32(end[:]),
+		reason:    row.reason,
+	})
+}
+
 func loadGateways(ctx context.Context, q scopeQuerier, query string, snap *Snapshot, args ...any) error {
+	return readGatewayRows(ctx, q, query, snap.addGateway, args...)
+}
+
+// readGatewayRows 保留每筆來源列的 ID；同位址的多筆來源不能先合併再過濾。
+func readGatewayRows(ctx context.Context, q scopeQuerier, query string, visit func(gatewayRow), args ...any) error {
 	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var ip string
-		var subID int64
-		if err := rows.Scan(&ip, &subID); err != nil {
+		var row gatewayRow
+		var rawIP string
+		if err := rows.Scan(&row.id, &row.subnetID, &rawIP); err != nil {
 			return err
 		}
-		snap.gateways[ip] = subID
+		ip, err := netip.ParseAddr(rawIP)
+		row.ip = ip.Unmap()
+		if err != nil || ip.Zone() != "" || !row.ip.Is4() {
+			return fmt.Errorf("閘道列 %d 的位址不是有效的 IPv4", row.id)
+		}
+		visit(row)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return rows.Close()
 }
 
-func loadExclusions(ctx context.Context, q scopeQuerier, query string, snap *Snapshot) error {
+func readExclusionRows(ctx context.Context, q scopeQuerier, query string, visit func(exclusionRow)) error {
 	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var subID int64
-		var sStr, eStr, reason string
-		if err := rows.Scan(&subID, &sStr, &eStr, &reason); err != nil {
+		var row exclusionRow
+		var rawStart, rawEnd string
+		if err := rows.Scan(&row.id, &row.subnetID, &rawStart, &rawEnd, &row.reason); err != nil {
 			return err
 		}
-		sIP := net.ParseIP(sStr).To4()
-		eIP := net.ParseIP(eStr).To4()
-		if sIP == nil || eIP == nil {
-			return fmt.Errorf("網段 %d 的排除範圍 %q-%q 不是有效的 IPv4", subID, sStr, eStr)
+		start, startErr := netip.ParseAddr(rawStart)
+		end, endErr := netip.ParseAddr(rawEnd)
+		row.start, row.end = start.Unmap(), end.Unmap()
+		if startErr != nil || endErr != nil || start.Zone() != "" || end.Zone() != "" ||
+			!row.start.Is4() || !row.end.Is4() || row.start.Compare(row.end) > 0 {
+			return fmt.Errorf("排除範圍 %d 的 IPv4 起訖位址無效", row.id)
 		}
-		snap.exclusions[subID] = append(snap.exclusions[subID], exclusionEntry{
-			startUint: binary.BigEndian.Uint32(sIP),
-			endUint:   binary.BigEndian.Uint32(eIP),
-			reason:    reason,
-		})
+		visit(row)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return rows.Close()
 }
 
 // BuildSnapshot 從資料庫一次性載入網段、閘道與排除範圍至記憶體（不加鎖，供唯讀判定使用）。
