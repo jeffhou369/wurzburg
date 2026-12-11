@@ -182,17 +182,16 @@ func (h *Handler) handleLoginLocal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 登入成功，重設失敗計數
-	_, _ = h.db.ExecContext(ctx, `UPDATE users SET failed_login_count = 0, locked_until = NULL, last_login_at = ? WHERE id = ?`, now, id)
-
 	idleHours := h.settings.GetInt(ctx, "session_idle_timeout_hours", 8)
-	token, err := h.sessions.CreateSession(ctx, id, idleHours, r.RemoteAddr, r.UserAgent())
+	err = h.sessions.StartLocalSession(w, r, id, hash, idleHours)
+	if errors.Is(err, auth.ErrSessionCredentialsChanged) {
+		auth.WriteError(w, http.StatusUnauthorized, "invalid_credentials", "帳號狀態已變更，請重新登入")
+		return
+	}
 	if err != nil {
 		auth.WriteError(w, http.StatusInternalServerError, "session_error", "建立工作階段失敗")
 		return
 	}
-
-	auth.SetSessionCookie(w, r, token, idleHours*3600)
 	h.audit.Log(ctx, req.Username, "admin", r.RemoteAddr, "auth.login_success", "user", req.Username, "本機管理員登入成功", nil)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -297,13 +296,10 @@ func (h *Handler) handleLoginOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	idleHours := h.settings.GetInt(ctx, "session_idle_timeout_hours", 8)
-	token, err := h.sessions.CreateSession(ctx, id, idleHours, r.RemoteAddr, r.UserAgent())
-	if err != nil {
+	if err := h.sessions.StartSession(w, r, id, idleHours); err != nil {
 		auth.WriteError(w, http.StatusInternalServerError, "session_error", "建立工作階段失敗")
 		return
 	}
-
-	auth.SetSessionCookie(w, r, token, idleHours*3600)
 	h.audit.Log(ctx, userInfo.Username, "user", r.RemoteAddr, "auth.org_login_success", "user", userInfo.Username, "組織帳號登入成功", nil)
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -322,7 +318,10 @@ func (h *Handler) handleLoginOrg(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(auth.CookieName); err == nil && cookie.Value != "" {
-		_ = h.sessions.RevokeSession(r.Context(), cookie.Value)
+		if err := h.sessions.RevokeSession(r.Context(), cookie.Value); err != nil {
+			auth.WriteError(w, http.StatusInternalServerError, "session_error", "無法撤銷工作階段，請稍後重試")
+			return
+		}
 	}
 	auth.ClearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
@@ -373,19 +372,28 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	sessionID := auth.SessionIDFromContext(ctx)
+	if sessionID == 0 {
+		auth.WriteError(w, http.StatusUnauthorized, "unauthorized", "請先登入系統")
+		return
+	}
 	minLen := h.settings.GetInt(ctx, "admin_min_password_length", 12)
 	if err := ValidatePasswordPolicy(req.NewPassword, minLen); err != nil {
 		auth.WriteError(w, http.StatusUnprocessableEntity, "password_policy_failed", err.Error())
 		return
 	}
 
-	var currentHash string
-	var reqChange bool
-	_ = h.db.QueryRowContext(ctx, `SELECT password_hash, requires_password_change FROM users WHERE id = ?`, u.ID).Scan(&currentHash, &reqChange)
+	var current passwordState
+	err := h.db.QueryRowContext(ctx, `SELECT password_hash, requires_password_change FROM users WHERE id = ?`, u.ID).
+		Scan(&current.hash, &current.requiresChange)
+	if err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "無法讀取密碼狀態")
+		return
+	}
 
-	// 若非首次強制改密碼，需比對舊密碼
-	if !reqChange {
-		matched, _ := VerifyPassword(req.OldPassword, currentHash)
+	// 若非首次強制改密碼，需比對舊密碼。
+	if !current.requiresChange {
+		matched, _ := VerifyPassword(req.OldPassword, current.hash)
 		if !matched {
 			auth.WriteError(w, http.StatusUnauthorized, "invalid_credentials", "目前的密碼不正確")
 			return
@@ -398,13 +406,15 @@ func (h *Handler) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := h.clock.Now()
-	_, err = h.db.ExecContext(
-		ctx,
-		`UPDATE users SET password_hash = ?, requires_password_change = FALSE, updated_at = ? WHERE id = ?`,
-		newHash, now, u.ID,
-	)
-	if err != nil {
+	err = h.changePassword(ctx, u.ID, sessionID, current, newHash)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		auth.WriteError(w, http.StatusUnauthorized, "unauthorized", "請先登入系統")
+		return
+	case errors.Is(err, errPasswordStateChanged):
+		auth.WriteError(w, http.StatusUnauthorized, "invalid_credentials", "密碼狀態已變更，請重新確認目前的密碼")
+		return
+	case err != nil:
 		auth.WriteError(w, http.StatusInternalServerError, "db_error", "更新密碼失敗")
 		return
 	}
@@ -581,6 +591,12 @@ func (h *Handler) toggleAdmin(ctx context.Context, id int64, enabled bool, remot
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET enabled=?,updated_at=? WHERE id=?`, enabled, h.clock.Now(), id); err != nil {
 		return err
+	}
+	// 停用時一併撤銷既有工作階段，避免重新啟用時恢復舊 Cookie 的效力。
+	if !enabled {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+			return err
+		}
 	}
 	if err := h.audit.LogTx(ctx, tx, actor.Username, actor.Role, remote, "admin.toggle", "user", strconv.FormatInt(id, 10), "切換管理員啟用狀態", map[string]any{"enabled": enabled}); err != nil {
 		return err
