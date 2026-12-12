@@ -29,46 +29,32 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       <app-empty-state [title]="text.empty.title" [description]="text.empty.description" />
     } @else {
       <div class="card table-card">
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" [attr.aria-label]="text.listLabel" tabindex="0">
           <table class="data-table">
             <thead>
               <tr>
-                <th>{{ text.columns.status }}</th>
-                <th>{{ text.columns.ipAddress }}</th>
-                <th>{{ text.columns.adoptedMac }}</th>
-                <th>{{ text.columns.observedMacs }}</th>
-                <th>{{ text.columns.owner }}</th>
-                <th>{{ text.columns.lastDetected }}</th>
+                <th scope="col">{{ text.columns.status }}</th>
+                <th scope="col">{{ text.columns.ipAddress }}</th>
+                <th scope="col">{{ text.columns.adoptedMac }}</th>
+                <th scope="col">{{ text.columns.observedMacs }}</th>
+                <th scope="col">{{ text.columns.owner }}</th>
+                <th scope="col">{{ text.columns.lastDetected }}</th>
               </tr>
             </thead>
             <tbody>
               @for (c of items(); track c.id) {
                 <tr class="clickable-row" (click)="openDetail(c.id)">
                   <td>
-                    @switch (c.status) {
-                      @case ('open') {
-                        <span class="status-pill status-conflict"
-                          ><span class="status-dot"></span><span>{{ text.status.open }}</span></span
-                        >
-                      }
-                      @case ('in_progress') {
-                        <span class="status-pill status-unregistered"
-                          ><span class="status-dot"></span
-                          ><span>{{ text.status.inProgress }}</span></span
-                        >
-                      }
-                      @default {
-                        <span class="status-pill status-online"
-                          ><span class="status-dot"></span
-                          ><span>{{ text.status.resolved }}</span></span
-                        >
-                      }
-                    }
+                    <span class="status-pill" [class]="statusClass[c.status]">
+                      <span class="status-dot"></span>
+                      <span>{{ text.status[c.status] }}</span>
+                    </span>
                   </td>
                   <td class="font-mono">
                     <button
                       type="button"
                       class="btn btn-ghost btn-sm font-mono"
+                      [attr.aria-description]="text.openDetail(c.ip_address)"
                       (click)="$event.stopPropagation(); openDetail(c.id)"
                     >
                       {{ c.ip_address }}
@@ -90,6 +76,7 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       @if (pg.total_pages > 1) {
         <nav class="toolbar" [attr.aria-label]="text.pages">
           <button
+            type="button"
             class="btn btn-secondary"
             [disabled]="pg.page <= 1"
             (click)="loadConflicts(pg.page - 1)"
@@ -98,6 +85,7 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
           </button>
           <span>{{ pg.page }} / {{ pg.total_pages }}</span>
           <button
+            type="button"
             class="btn btn-secondary"
             [disabled]="pg.page >= pg.total_pages"
             (click)="loadConflicts(pg.page + 1)"
@@ -109,21 +97,70 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
     }
     <app-sheet-container
       [open]="selected() !== null"
-      [title]="selected() ? text.sheet.title(selected()!.ip_address) : text.sheet.fallbackTitle"
+      [title]="text.sheet.title"
       (closed)="selected.set(null)"
     >
       @if (selected(); as d) {
         <div class="detail-stack">
-          <div class="info-box">
+          <dl class="info-box">
             <div>
-              <strong>{{ text.sheet.adoptedMac }}</strong>
-              <span class="font-mono">{{ d.adopted_mac }}</span>
+              <dt>{{ text.columns.ipAddress }}</dt>
+              <dd class="font-mono">{{ d.ip_address }}</dd>
             </div>
             <div>
-              <strong>{{ text.sheet.owner }}</strong>
-              {{ d.owner_username || text.sheet.ownerCoexist }}
+              <dt>{{ text.columns.status }}</dt>
+              <dd>
+                <span class="status-pill" [class]="statusClass[d.status]">
+                  <span class="status-dot"></span>
+                  <span>{{ text.status[d.status] }}</span>
+                </span>
+              </dd>
             </div>
-          </div>
+            <div>
+              <dt>{{ text.columns.adoptedMac }}</dt>
+              <dd class="font-mono">{{ d.adopted_mac || text.sheet.noValue }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.columns.observedMacs }}</dt>
+              <dd class="font-mono">{{ d.conflict_macs.join(', ') || text.sheet.noValue }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.columns.owner }}</dt>
+              <dd>
+                {{ d.owner_username || (d.has_owner ? text.sheet.noValue : text.unregistered) }}
+              </dd>
+            </div>
+            <div>
+              <dt>{{ text.sheet.firstDetected }}</dt>
+              <dd class="font-mono">{{ formatTime(d.first_detected_at) }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.columns.lastDetected }}</dt>
+              <dd class="font-mono">{{ formatTime(d.last_detected_at) }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.sheet.resolution }}</dt>
+              <dd>{{ d.resolution ? text.resolution[d.resolution] : text.sheet.noValue }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.sheet.resolvedBy }}</dt>
+              <dd>
+                {{
+                  d.resolved_by === 'system'
+                    ? text.sheet.system
+                    : d.resolved_by || text.sheet.noValue
+                }}
+              </dd>
+            </div>
+            <div>
+              <dt>{{ text.sheet.resolvedAt }}</dt>
+              <dd class="font-mono">{{ formatTime(d.resolved_at) }}</dd>
+            </div>
+            <div>
+              <dt>{{ text.sheet.note }}</dt>
+              <dd class="detail-note">{{ d.note || text.sheet.noValue }}</dd>
+            </div>
+          </dl>
 
           <div>
             <h3 class="sub-title">{{ text.sheet.sources }}</h3>
@@ -131,20 +168,25 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
               <div class="source-row">
                 <div class="font-mono">{{ src.mac_address }}</div>
                 <div class="muted-text">
-                  {{ src.switch_name }} · {{ src.vrf_name }} · {{ src.if_name }}
-                  <div class="font-mono">
-                    {{ text.firstSeen }} {{ formatTime(src.first_seen_at) }} · {{ text.lastSeen }}
-                    {{ formatTime(src.last_seen_at) }}
+                  {{ src.switch_name }} · {{ src.vrf_name }} ·
+                  <span class="font-mono">{{ src.if_name }}</span>
+                  <div>
+                    {{ text.firstSeen }}
+                    <span class="font-mono">{{ formatTime(src.first_seen_at) }}</span> ·
+                    {{ text.lastSeen }}
+                    <span class="font-mono">{{ formatTime(src.last_seen_at) }}</span>
                   </div>
                 </div>
               </div>
+            } @empty {
+              <p class="muted-text">{{ text.sheet.noSources }}</p>
             }
           </div>
 
           @if (auth.isAdmin() && d.status !== 'resolved') {
             <form class="resolve-form" (ngSubmit)="submitResolution(d.id)">
-              <h3 class="sub-title">{{ text.resolve.title }}</h3>
-              <div class="radio-stack">
+              <h3 id="conflict-resolution-heading" class="sub-title">{{ text.resolve.title }}</h3>
+              <div class="radio-stack" role="group" aria-labelledby="conflict-resolution-heading">
                 @if (d.has_owner) {
                   <label class="radio-item">
                     <input
@@ -244,6 +286,10 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       }
       .table-wrap {
         overflow-x: auto;
+        &:focus-visible {
+          outline: 2px solid var(--color-border-focus);
+          outline-offset: -2px;
+        }
       }
       .data-table {
         width: 100%;
@@ -272,12 +318,30 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       }
       .info-box {
         background-color: var(--color-surface-subtle);
+        margin: 0;
         padding: 12px;
         border-radius: var(--radius-md);
         display: flex;
         flex-direction: column;
         gap: 6px;
         font-size: var(--font-size-meta);
+        > div {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: baseline;
+          gap: 2px 8px;
+        }
+        dt {
+          font-weight: 600;
+        }
+        dd {
+          margin: 0;
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+      }
+      .detail-note {
+        white-space: pre-wrap;
       }
       .sub-title {
         margin: 0 0 10px 0;
@@ -287,6 +351,7 @@ type ConflictDetail = components['schemas']['ConflictDetail'];
       .source-row {
         padding: 8px 0;
         border-bottom: 1px solid var(--color-border-subtle);
+        overflow-wrap: anywhere;
       }
       .resolve-form {
         display: flex;
@@ -326,6 +391,11 @@ export class ConflictsPage implements OnInit {
   protected readonly badges = inject(SidebarBadgesService);
   protected readonly auth = inject(AuthService);
   protected readonly text = CONFLICTS_TEXT;
+  protected readonly statusClass: Record<ConflictSummary['status'], string> = {
+    open: 'status-conflict',
+    in_progress: 'status-unregistered',
+    resolved: 'status-online',
+  };
 
   protected readonly items = signal<ConflictSummary[]>([]);
   protected readonly selected = signal<ConflictDetail | null>(null);
@@ -395,7 +465,7 @@ export class ConflictsPage implements OnInit {
       });
   }
 
-  formatTime(iso: string): string {
+  formatTime(iso?: string | null): string {
     return this.campusTime.format(iso);
   }
 }
