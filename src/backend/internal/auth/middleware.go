@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/jeffhou369/wurzburg/backend/internal/requestmeta"
 	"github.com/jeffhou369/wurzburg/backend/internal/settings"
 )
 
@@ -136,7 +138,7 @@ func CanEditRegistration(u *User, ownerUserID *int64) bool {
 	return ownerUserID != nil && *ownerUserID == u.ID
 }
 
-// CSRFMiddleware 對所有變更性 HTTP 方法（POST/PUT/PATCH/DELETE）驗證防偽標頭。
+// CSRFMiddleware 對所有變更性 HTTP 方法（POST/PUT/PATCH/DELETE）驗證防偽標頭與請求來源。
 func CSRFMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -145,7 +147,44 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 				WriteError(w, http.StatusForbidden, "csrf_rejected", "缺少安全性請求標頭（X-Requested-With 或 X-CSRF-Token）")
 				return
 			}
+			if !csrfSourceAllowed(r) {
+				WriteError(w, http.StatusForbidden, "csrf_rejected", "請求來源不符合安全性要求")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func csrfSourceAllowed(r *http.Request) bool {
+	if sites := r.Header.Values("Sec-Fetch-Site"); len(sites) != 0 {
+		if len(sites) != 1 {
+			return false
+		}
+		switch sites[0] {
+		case "same-origin", "same-site", "none":
+		default:
+			return false
+		}
+	}
+
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		// 未提供 Origin 的用戶端仍須通過既有防偽標頭及上述跨站檢查。
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+
+	// 使用既有中介層判定的 HTTPS 狀態，不直接信任轉送標頭。
+	scheme, defaultPort := "http", ":80"
+	if requestmeta.IsHTTPS(r) {
+		scheme, defaultPort = "https", ":443"
+	}
+	originHost, ok := strings.CutPrefix(origins[0], scheme+"://")
+	if !ok || originHost == "" || strings.ContainsAny(originHost, "/?#@, \t") {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSuffix(originHost, defaultPort), strings.TrimSuffix(r.Host, defaultPort))
 }
