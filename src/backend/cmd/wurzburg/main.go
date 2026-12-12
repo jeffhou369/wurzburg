@@ -17,6 +17,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/app"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 	"github.com/jeffhou369/wurzburg/backend/internal/config"
+	"github.com/jeffhou369/wurzburg/backend/internal/crypto"
 	"github.com/jeffhou369/wurzburg/backend/internal/database"
 	"github.com/jeffhou369/wurzburg/backend/internal/scheduler"
 	"github.com/jeffhou369/wurzburg/backend/internal/server"
@@ -78,12 +79,8 @@ func run() error {
 		return errors.New(testModeStartupError)
 	}
 	if cfg.AppEnv == "production" {
-		const readmePlaceholder = "0123456789abcdef0123456789abcdef"
-		switch {
-		case len(cfg.SecretKey) < 32:
-			return errors.New("WURZBURG_SECRET_KEY 不可為空且至少需 32 位元組")
-		case cfg.SecretKey == readmePlaceholder || cfg.SecretKey == readmePlaceholder+readmePlaceholder:
-			return errors.New("WURZBURG_SECRET_KEY 不可使用 README 的範例金鑰")
+		if err := crypto.ValidateProductionSecretKey(cfg.SecretKey); err != nil {
+			return err
 		}
 	}
 
