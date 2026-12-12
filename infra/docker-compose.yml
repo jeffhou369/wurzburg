@@ -3,7 +3,7 @@ name: wurzburg
 services:
   db:
     # 鎖定 mariadb:11.4 多架構 manifest list 摘要（支援 linux/amd64、linux/arm64）
-    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    image: mariadb:13.1@sha256:396c449ce655b679f6abca2ecbcf7c2dfe1df233b3f22d83f2db17d5fcd1006c
     container_name: wurzburg-db
     restart: unless-stopped
     security_opt:
