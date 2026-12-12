@@ -1,7 +1,7 @@
-import { CampusTime } from '../../core/campus-time.service';
 import { CampusStateService } from '../../core/campus-state.service';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
   OnDestroy,
@@ -10,7 +10,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { CdkScrollable } from '@angular/cdk/scrolling';
@@ -603,9 +603,8 @@ function readSidebarPreference(): boolean {
   ],
 })
 export class ShellLayoutComponent implements OnInit, OnDestroy {
-  private readonly campusTime = inject(CampusTime);
   private readonly campusState = inject(CampusStateService);
-  private readonly http = inject(HttpClient);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly text = SHELL_TEXT;
   protected readonly themeService = inject(ThemeService);
@@ -680,15 +679,11 @@ export class ShellLayoutComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
-    this.http.get<{ campus_name: string; timezone: string }>('/api/v1/settings/campus').subscribe({
-      next: (res) => {
-        if (res.timezone) this.campusTime.zone.set(res.timezone);
-        if (res.campus_name) {
-          this.campusState.setCampusName(res.campus_name);
-        }
-      },
-      error: () => {},
-    });
+    if (!this.auth.isAuthenticated()) return;
+    this.campusState
+      .read()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => {} });
   }
 
   ngOnDestroy(): void {
