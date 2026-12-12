@@ -77,6 +77,15 @@ func run() error {
 	if cfg.AppEnv == "test" {
 		return errors.New(testModeStartupError)
 	}
+	if cfg.AppEnv == "production" {
+		const readmePlaceholder = "0123456789abcdef0123456789abcdef"
+		switch {
+		case len(cfg.SecretKey) < 32:
+			return errors.New("WURZBURG_SECRET_KEY 不可為空且至少需 32 位元組")
+		case cfg.SecretKey == readmePlaceholder || cfg.SecretKey == readmePlaceholder+readmePlaceholder:
+			return errors.New("WURZBURG_SECRET_KEY 不可使用 README 的範例金鑰")
+		}
+	}
 
 	var logHandler slog.Handler
 	if cfg.AppEnv == "development" {
@@ -105,7 +114,11 @@ func run() error {
 	if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
 		return fmt.Errorf("套用資料庫遷移失敗: %w", err)
 	}
-	if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
+	ensureFirstAdmin := accounts.EnsureFirstAdmin
+	if cfg.AppEnv == "production" {
+		ensureFirstAdmin = accounts.EnsureFirstAdminOnProductionStartup
+	}
+	if err := ensureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return fmt.Errorf("建立初始管理員失敗: %w", err)
 	}
 	if err := scheduler.RecoverInterruptedPolls(ctx, db); err != nil {
