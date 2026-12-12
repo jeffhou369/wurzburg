@@ -1,7 +1,9 @@
 import { CampusTime } from '../../core/campus-time.service';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
+import { EMPTY, Observable, expand, finalize, last, switchMap, tap, timer } from 'rxjs';
 import { Dialog } from '@angular/cdk/dialog';
 import {
   LucidePlus,
@@ -22,6 +24,7 @@ import type { components } from '../../core/api.types';
 type SwitchItem = components['schemas']['Switch'];
 type VRF = components['schemas']['VRFReadConfig'];
 type TestReadResult = components['schemas']['TestReadResult'];
+type SyncStatus = components['schemas']['SyncStatus'];
 
 @Component({
   selector: 'app-switches-page',
@@ -61,7 +64,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
           type="button"
           class="btn btn-secondary"
           (click)="triggerSync()"
-          [disabled]="syncInProgress()"
+          [disabled]="syncChecking()"
         >
           <svg lucideRefreshCw [size]="16" [strokeWidth]="2"></svg>
           <span>{{ text.sync.now }}</span>
@@ -135,7 +138,10 @@ type TestReadResult = components['schemas']['TestReadResult'];
                   <div class="vrf-info">
                     <span class="vrf-name">{{ vrf.vrf_name }}</span>
                     @if (vrf.snmp_context) {
-                      <span class="font-mono vrf-ctx">Context: {{ vrf.snmp_context }}</span>
+                      <span class="vrf-ctx">
+                        {{ text.card.context }}
+                        <span class="font-mono">{{ vrf.snmp_context }}</span>
+                      </span>
                     }
                     @if (vrf.has_credential) {
                       <span class="cred-badge">{{ text.card.credentialSet }}</span>
@@ -160,11 +166,20 @@ type TestReadResult = components['schemas']['TestReadResult'];
                             type="button"
                             class="btn btn-ghost btn-sm"
                             (click)="toggleError(vrf.id)"
+                            [attr.aria-expanded]="expandedErrors().has(vrf.id)"
+                            [attr.aria-controls]="'vrf-error-' + vrf.id"
+                            [attr.aria-label]="
+                              text.card.errorDetails(
+                                sw.name,
+                                vrf.vrf_name,
+                                expandedErrors().has(vrf.id)
+                              )
+                            "
                           >
                             @if (expandedErrors().has(vrf.id)) {
-                              <svg lucideChevronUp [size]="14"></svg>
+                              <svg lucideChevronUp [size]="14" aria-hidden="true"></svg>
                             } @else {
-                              <svg lucideChevronDown [size]="14"></svg>
+                              <svg lucideChevronDown [size]="14" aria-hidden="true"></svg>
                             }
                           </button>
                         }
@@ -222,8 +237,14 @@ type TestReadResult = components['schemas']['TestReadResult'];
                     }
                   </div>
                 </div>
-                @if (vrf.last_status === 'failed' && expandedErrors().has(vrf.id)) {
-                  <div class="error-detail font-mono">{{ vrf.last_error_summary }}</div>
+                @if (vrf.last_status === 'failed' && vrf.last_error_summary) {
+                  <div
+                    class="error-detail font-mono"
+                    [id]="'vrf-error-' + vrf.id"
+                    [hidden]="!expandedErrors().has(vrf.id)"
+                  >
+                    {{ vrf.last_error_summary }}
+                  </div>
                 }
               }
             </div>
@@ -479,6 +500,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
       }
       .header-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 10px;
       }
@@ -520,6 +542,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
       }
       .sw-actions {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
       }
@@ -554,8 +577,11 @@ type TestReadResult = components['schemas']['TestReadResult'];
       }
       .vrf-info {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 10px;
+        min-width: 0;
+        overflow-wrap: anywhere;
       }
       .vrf-name {
         font-weight: 600;
@@ -581,8 +607,9 @@ type TestReadResult = components['schemas']['TestReadResult'];
         background-color: var(--color-danger-subtle);
         color: var(--color-danger-text);
         padding: 10px 16px;
-        font-size: 12px;
+        font-size: var(--font-size-caption);
         border-bottom: 1px solid var(--color-border-subtle);
+        overflow-wrap: anywhere;
       }
       .form-stack {
         display: flex;
@@ -613,6 +640,7 @@ type TestReadResult = components['schemas']['TestReadResult'];
 })
 export class SwitchesPage implements OnInit {
   private readonly http = inject(HttpClient);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly dialog = inject(Dialog);
   private readonly toast = inject(ToastService);
 
@@ -620,6 +648,7 @@ export class SwitchesPage implements OnInit {
   protected readonly switches = signal<SwitchItem[]>([]);
   protected readonly loading = signal(true);
   protected readonly syncInProgress = signal(false);
+  protected readonly syncChecking = signal(false);
   protected readonly roundIncomplete = signal(false);
   protected readonly expandedErrors = signal<Set<number>>(new Set());
 
@@ -658,58 +687,72 @@ export class SwitchesPage implements OnInit {
   }
 
   loadSwitches(): void {
+    if (this.destroyRef.destroyed) return;
     this.loading.set(true);
-    this.http.get<{ items: SwitchItem[] }>('/api/v1/switches').subscribe({
-      next: (res) => {
-        this.switches.set(res.items ?? []);
-        this.loading.set(false);
-      },
-      error: () => {
-        this.switches.set([]);
-        this.loading.set(false);
-      },
-    });
-  }
-
-  loadSyncStatus(): void {
-    this.http.get<components['schemas']['SyncStatus']>('/api/v1/sync/status').subscribe({
-      next: (res) => {
-        this.syncInProgress.set(res.in_progress);
-        this.roundIncomplete.set(res.round_incomplete);
-      },
-      error: () => {},
-    });
-  }
-
-  triggerSync(): void {
     this.http
-      .post('/api/v1/sync/trigger', {}, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+      .get<{ items: SwitchItem[] }>('/api/v1/switches')
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.syncInProgress.set(true);
-          this.toast.show(this.text.toast.syncTriggered, 'info');
-          // 同步在背景執行；不接著查狀態的話，「同步中」會一直留在畫面上
-          this.pollUntilIdle();
+        next: (res) => {
+          this.switches.set(res.items ?? []);
+          this.loading.set(false);
         },
-        error: (err) =>
-          this.toast.show(this.text.toast.syncTriggerFailed, 'warning', err?.error?.message),
+        error: () => {
+          this.switches.set([]);
+          this.loading.set(false);
+        },
       });
   }
 
-  /** 每秒查一次同步狀態，結束後更新徽章並重載交換器卡片。最多等 3 分鐘。 */
-  private pollUntilIdle(attempt = 0): void {
-    this.http.get<components['schemas']['SyncStatus']>('/api/v1/sync/status').subscribe({
-      next: (res) => {
-        if (res.in_progress && attempt < 180) {
-          setTimeout(() => this.pollUntilIdle(attempt + 1), 1000);
-          return;
-        }
-        this.syncInProgress.set(res.in_progress);
-        this.roundIncomplete.set(res.round_incomplete);
-        this.loadSwitches();
-      },
-      error: () => this.syncInProgress.set(false),
-    });
+  loadSyncStatus(): void {
+    this.watchSyncStatus(this.fetchSyncStatus());
+  }
+
+  triggerSync(): void {
+    const status$ = this.http.post('/api/v1/sync/trigger', {}, this.writeOptions).pipe(
+      tap({
+        next: () => {
+          this.syncInProgress.set(true);
+          this.toast.show(this.text.toast.syncTriggered, 'info');
+        },
+        error: (err) =>
+          this.toast.show(this.text.toast.syncTriggerFailed, 'warning', err?.error?.message),
+      }),
+      switchMap(() => this.fetchSyncStatus()),
+    );
+    this.watchSyncStatus(status$, true);
+  }
+
+  private fetchSyncStatus(): Observable<SyncStatus> {
+    return this.http.get<SyncStatus>('/api/v1/sync/status');
+  }
+
+  /** 同一次追蹤只允許一筆查詢在途，收到回覆後才等 1 秒重查，最多重查 180 次。 */
+  private watchSyncStatus(status$: Observable<SyncStatus>, refreshCards = false): void {
+    if (this.syncChecking() || this.destroyRef.destroyed) return;
+    this.syncChecking.set(true);
+    status$
+      .pipe(
+        expand((status, attempt) =>
+          status.in_progress && attempt < 180
+            ? timer(1000).pipe(switchMap(() => this.fetchSyncStatus()))
+            : EMPTY,
+        ),
+        tap((status) => {
+          this.syncInProgress.set(status.in_progress);
+          this.roundIncomplete.set(status.round_incomplete);
+          refreshCards ||= status.in_progress;
+        }),
+        last(),
+        takeUntilDestroyed(this.destroyRef),
+        finalize(() => this.syncChecking.set(false)),
+      )
+      .subscribe({
+        next: () => {
+          if (refreshCards) this.loadSwitches();
+        },
+        error: () => this.syncInProgress.set(false),
+      });
   }
 
   openAddSwitch(sw?: SwitchItem): void {
@@ -808,7 +851,11 @@ export class SwitchesPage implements OnInit {
           this.toast.show(this.text.toast.vrfDeleted, 'info');
         },
         error: (err) =>
-          this.toast.show(this.text.toast.vrfDeleteFailed, 'danger', err?.error?.message),
+          this.toast.show(
+            this.text.toast.vrfDeleteFailed,
+            'danger',
+            err?.error?.message || this.text.toast.deleteRetry,
+          ),
       });
   }
 
@@ -852,6 +899,12 @@ export class SwitchesPage implements OnInit {
               this.loadSwitches();
               this.toast.show(this.text.toast.switchDeleted, 'info');
             },
+            error: (err) =>
+              this.toast.show(
+                this.text.toast.switchDeleteFailed(sw.name),
+                'danger',
+                err?.error?.message || this.text.toast.deleteRetry,
+              ),
           });
       }
     });
