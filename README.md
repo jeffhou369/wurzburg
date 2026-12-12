@@ -23,29 +23,19 @@ Würzburg 用於企業或機構單一園區的 IPv4 管理，採內部部署，�
 
 ### 1. 準備環境變數檔
 
-在專案目錄下複製並設定環境變數：
+全新部署時，從儲存庫根目錄建立僅擁有者可讀寫的設定檔。若檔案已存在，不會覆寫；既有部署升級時請保留原金鑰。
 
 ```sh
-cd infra
-cp .env.example .env
+(umask 077; set -C; cat infra/.env.example > infra/.env)
 ```
 
-請編輯 `.env`，至少產生一組 32 位元組（64 位元 Hex）之加密金鑰，並指定初始系統管理員密碼：
-
-```env
-# 產生金鑰指令：openssl rand -hex 32
-WURZBURG_SECRET_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-WURZBURG_ADMIN_USERNAME=admin
-WURZBURG_ADMIN_PASSWORD=YourStrongInitialPassword123!
-```
+編輯 `infra/.env`：填入獨立產生的 `WURZBURG_DB_PASSWORD` 與 `WURZBURG_DB_ROOT_PASSWORD`；為 `WURZBURG_SECRET_KEY` 產生 32 個隨機位元組，以 64 個十六進位字元保存。首次建立系統管理員還需指定 `WURZBURG_ADMIN_USERNAME` 與至少 12 個字元的 `WURZBURG_ADMIN_PASSWORD`。請用部署端的密碼管理工具產生並保存這些值，不要複製範例值或提交設定檔。
 
 ### 2. 從 ACR 下載映像並啟動服務
 
-Compose 預設使用 `logicalis.azurecr.io/wurzburg/web:v0.1.0`，Docker 會依主機選用 Linux AMD64 或 ARM64。部署帳號需要此 ACR 儲存庫的拉取權限。已用 Azure CLI 登入的主機可執行以下指令。
+此硬化分支的 Compose 預設標籤是 `logicalis.azurecr.io/wurzburg/web:v0.2.0`；這不代表映像已經發布。部署前請先核對可拉取的版本與平台，必要時以 `WURZBURG_IMAGE` 指定已核准的映像。以下指令從儲存庫根目錄執行，部署帳號須有 ACR 拉取權限。
 
 ```sh
-# 從前一步的 infra 目錄回到專案根目錄
-cd ..
 az acr login --name logicalis
 docker compose --env-file infra/.env -f infra/docker-compose.yml pull
 docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
