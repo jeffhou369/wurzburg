@@ -176,7 +176,7 @@ jobs:
           persist-credentials: false
 
       - name: 設定 Node.js 環境（鎖定 Node 22 對齊 Dockerfile）
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -293,7 +293,7 @@ jobs:
           persist-credentials: false
 
       - name: 設定 Node.js 環境（鎖定 Node 22 對齊 Dockerfile）
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
@@ -354,7 +354,7 @@ jobs:
           cache-dependency-path: src/backend/go.sum
 
       - name: 設定 Node.js 環境（鎖定 Node 22 並快取前端與瀏覽器鎖檔）
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           cache: npm
