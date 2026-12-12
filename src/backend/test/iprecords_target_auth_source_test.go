@@ -21,7 +21,7 @@ import (
 	mariadbmod "github.com/testcontainers/testcontainers-go/modules/mariadb"
 )
 
-func TestIPRecordsTargetAuthSource(t *testing.T) {
+func verifyIPRecordsTargetAuthSource(t *testing.T) {
 	ctx := context.Background()
 	container, err := mariadbmod.Run(ctx, "mariadb:11.4", mariadbmod.WithDatabase("wurzburg"), mariadbmod.WithUsername("wurzburg"), mariadbmod.WithPassword("wurzburg_test_pw"))
 	if err != nil {

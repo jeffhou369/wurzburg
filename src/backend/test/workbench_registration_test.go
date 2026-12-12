@@ -253,4 +253,5 @@ func TestWorkbenchRegistrationAndExport(t *testing.T) {
 			t.Fatalf("改派後擁有者應為 lin (%d)，實際 %d", user2ID, ownerNow)
 		}
 	})
+	t.Run("verifyIPRecordsTargetAuthSource", verifyIPRecordsTargetAuthSource)
 }
