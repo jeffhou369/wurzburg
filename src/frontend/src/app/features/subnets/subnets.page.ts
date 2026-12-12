@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { Observable } from 'rxjs';
 import { FormsModule } from '@angular/forms';
@@ -143,7 +144,7 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                   <td>{{ u.switch_name }}</td>
                   <td>{{ u.vrf_name }}</td>
                   <td class="font-mono">{{ u.if_name }}</td>
-                  <td class="font-mono">{{ u.last_seen_at }}</td>
+                  <td class="font-mono">{{ formatTime(u.last_seen_at) }}</td>
                 </tr>
               }
             </tbody>
@@ -207,11 +208,22 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                 >
                   {{ text.detail.setManaged }}
                 </button>
-                <select class="form-select reason-select" [(ngModel)]="unmanageReason">
+                <select
+                  class="form-select reason-select"
+                  [attr.aria-label]="text.detail.unmanageReasonAria"
+                  [(ngModel)]="unmanageReason"
+                >
                   <option value="dhcp">{{ text.detail.reasons.dhcp }}</option>
                   <option value="wireless">{{ text.detail.reasons.wireless }}</option>
                   <option value="other">{{ text.detail.reasons.other }}</option>
                 </select>
+                <input
+                  type="text"
+                  class="form-input comment-input"
+                  [attr.aria-label]="text.detail.unmanageCommentPlaceholder"
+                  [placeholder]="text.detail.unmanageCommentPlaceholder"
+                  [(ngModel)]="unmanageComment"
+                />
                 <button
                   type="button"
                   class="btn btn-danger-soft btn-sm"
@@ -221,6 +233,9 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                   {{ text.detail.setUnmanaged }}
                 </button>
               </div>
+              @if (d.state === 'unmanaged' && d.exclude_comment) {
+                <p class="muted-text unmanage-comment-note">{{ d.exclude_comment }}</p>
+              }
             </div>
           }
 
@@ -234,7 +249,8 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
                   <li>
                     <span class="font-mono">{{ g.ip_address }}</span>
                     <span class="muted-text"
-                      >{{ g.switch_name }} · {{ g.vrf_name }} · {{ g.if_name }}</span
+                      >{{ g.switch_name }} · {{ g.vrf_name }} ·
+                      <span class="font-mono">{{ g.if_name }}</span></span
                     >
                   </li>
                 }
@@ -495,6 +511,13 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
       .reason-select {
         width: auto;
       }
+      .comment-input {
+        flex: 1;
+        min-width: 140px;
+      }
+      .unmanage-comment-note {
+        margin: 8px 0 0 0;
+      }
       .gw-list {
         list-style: none;
         padding: 0;
@@ -551,6 +574,7 @@ type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
   ],
 })
 export class SubnetsPage implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly dialog = inject(Dialog);
   private readonly toast = inject(ToastService);
@@ -565,6 +589,7 @@ export class SubnetsPage implements OnInit {
   protected readonly addModalOpen = signal(false);
 
   protected unmanageReason = 'dhcp';
+  protected unmanageComment = '';
   protected newExcl = { start_ip: '', end_ip: '', reason: 'dhcp', comment: '' };
   protected editingExclusionId: number | null = null;
   protected cidrForm = { cidr: '', description: '' };
@@ -605,6 +630,8 @@ export class SubnetsPage implements OnInit {
       next: (res) => {
         this.selectedDetail.set(res);
         this.cidrForm = { cidr: res.cidr, description: res.description ?? '' };
+        this.unmanageReason = res.exclude_reason ?? 'dhcp';
+        this.unmanageComment = res.exclude_comment ?? '';
         this.resetExclusionForm();
       },
       error: () => {},
@@ -699,7 +726,9 @@ export class SubnetsPage implements OnInit {
     const url = `/api/v1/subnets/${subnet.id}/state`;
     const body = {
       state,
-      ...(state === 'unmanaged' ? { exclude_reason: this.unmanageReason } : {}),
+      ...(state === 'unmanaged'
+        ? { exclude_reason: this.unmanageReason, exclude_comment: this.unmanageComment.trim() }
+        : {}),
     };
     const removing = state === 'unmanaged';
     this.changeWithPreview(
@@ -783,6 +812,12 @@ export class SubnetsPage implements OnInit {
           this.openDetail(subnetId);
           this.toast.show(this.text.toast.exclusionRemoved, 'info');
         },
+        error: (err) =>
+          this.toast.show(this.text.toast.exclusionRemoveFailed, 'danger', err?.error?.message),
       });
+  }
+
+  formatTime(iso?: string | null): string {
+    return this.campusTime.format(iso);
   }
 }
