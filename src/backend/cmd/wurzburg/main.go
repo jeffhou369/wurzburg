@@ -24,7 +24,14 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/migrations"
 )
 
+const testModeStartupError = "正式執行檔不允許 WURZBURG_ENV=test"
+
 func main() {
+	if os.Getenv("WURZBURG_ENV") == "test" {
+		slog.Error(testModeStartupError)
+		os.Exit(1)
+	}
+
 	if len(os.Args) >= 2 && os.Args[1] == "reset-password" {
 		if err := runResetPassword(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "重設密碼失敗: %v\n", err)
@@ -66,6 +73,9 @@ func run() error {
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
 		return fmt.Errorf("載入環境變數設定失敗: %w", err)
+	}
+	if cfg.AppEnv == "test" {
+		return errors.New(testModeStartupError)
 	}
 
 	var logHandler slog.Handler

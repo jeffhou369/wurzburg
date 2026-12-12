@@ -102,6 +102,7 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 		s.apiRouter = api
 		api.Use(auth.AuthenticateMiddleware(s.Sessions, s.Settings, allowTestHeaders))
 		api.Use(auth.CSRFMiddleware)
+		api.Use(limitAPIRequestBody)
 
 		// 內建權限檢測示範端點（供基礎測試與診斷使用）
 		api.With(auth.RequireAuth).Get("/auth/check", func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +135,24 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	})
 
 	s.router = r
+}
+
+func limitAPIRequestBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(1 << 20)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/settings/oui" {
+			// OUI 上傳沿用表單解析所用的 32 MiB，請求本文上限包含表單欄位與分隔線。
+			limit = 32 << 20
+		}
+		if r.ContentLength > limit {
+			auth.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "請求本文超過大小上限")
+			return
+		}
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func isAPIPath(path string) bool {
