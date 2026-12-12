@@ -1,4 +1,5 @@
 # 版本控制、協作與系統檔案
+.git
 **/.git
 .gitignore
 **/.teamwork
@@ -6,6 +7,7 @@
 
 # 機敏設定、憑證與私鑰（**/ 同時涵蓋根目錄與子目錄）
 **/.env*
+infra/certs
 **/.ssh
 **/*.key
 **/*.pem
@@ -14,6 +16,10 @@
 **/*.p12
 **/*.pfx
 **/*.ppk
+**/id_rsa
+**/id_dsa
+**/id_ecdsa
+**/id_ed25519
 
 # 本機日誌與輪轉檔
 **/logs
@@ -39,3 +45,8 @@ docs/
 test/
 design-system/
 infra/
+
+# 測試輸出
+**/coverage
+**/test-results
+**/playwright-report
