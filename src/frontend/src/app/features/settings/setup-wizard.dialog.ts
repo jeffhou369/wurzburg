@@ -269,12 +269,14 @@ type SwitchFormData = Required<SwitchWizardPayload>;
                   <input
                     type="text"
                     class="form-input"
+                    [attr.aria-label]="text.step2.testUsername"
                     [placeholder]="text.step2.testUsername"
                     [(ngModel)]="authTestUser"
                   />
                   <input
                     type="password"
                     class="form-input"
+                    [attr.aria-label]="text.step2.testPassword"
                     [placeholder]="text.step2.testPassword"
                     [(ngModel)]="authTestPass"
                   />
