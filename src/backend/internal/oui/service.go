@@ -1,7 +1,15 @@
+// Package oui 提供離線 OUI 廠商查詢與 CSV 匯入。
+//
+// 內建快照於 2026-12-12 從 IEEE MA-L CSV 離線產生，共 40,677 個前綴。
+// 來源網址：https://standards-oui.ieee.org/oui/oui.csv
+// 來源 CSV 的 SHA-256：0f3d3eee7c3a4cec2723b7554e10e1955bf3d86c71bc1491fb3bee21e34f622e
+// 成品 gzip 的 SHA-256：385ea01881e8cf52abe14e40a2d0a39b71c39c0f07707a7a03ceb14d13ff94cd
 package oui
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -22,8 +30,8 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 )
 
-//go:embed oui-snapshot.csv
-var embeddedSnapshot string
+//go:embed oui-snapshot.csv.gz
+var embeddedSnapshot []byte
 
 type Entry struct {
 	Prefix       string
@@ -59,30 +67,33 @@ func NewService(db *sql.DB, clk clock.Clock, aud *audit.Logger) *Service {
 
 // EnsureLoaded 若資料庫尚未匯入任何 OUI 資料，自動載入隨產品出貨的快照並建立記憶體索引。
 func (s *Service) EnsureLoaded(ctx context.Context) error {
-	if s.db == nil {
-		entries, _ := ParseOUI(strings.NewReader(embeddedSnapshot))
-		s.replaceCache(entries)
-		return nil
-	}
-
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oui_imports`).Scan(&count); err != nil {
-		return fmt.Errorf("檢查 OUI 匯入紀錄失敗: %w", err)
-	}
-
-	if count == 0 {
-		entries, err := ParseOUI(strings.NewReader(embeddedSnapshot))
-		if err != nil {
-			return fmt.Errorf("解析內建 OUI 快照失敗: %w", err)
+	if s.db != nil {
+		var count int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oui_imports`).Scan(&count); err != nil {
+			return fmt.Errorf("檢查 OUI 匯入紀錄失敗: %w", err)
 		}
-		if err := s.saveEntries(ctx, "2026-11-11-builtin", "oui-snapshot.csv", "system", entries); err != nil {
+		if count > 0 {
+			return s.reloadFromDB(ctx)
+		}
+	}
+
+	reader, err := gzip.NewReader(bytes.NewReader(embeddedSnapshot))
+	if err != nil {
+		return fmt.Errorf("開啟內建 OUI gzip 快照失敗: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	entries, err := ParseOUI(reader)
+	if err != nil {
+		return fmt.Errorf("讀取內建 OUI 快照失敗: %w", err)
+	}
+	if s.db != nil {
+		if err := s.saveEntries(ctx, "2026-12-12-builtin", "oui-snapshot.csv.gz", "system", entries); err != nil {
 			return err
 		}
-		s.replaceCache(entries)
-		return nil
 	}
-
-	return s.reloadFromDB(ctx)
+	s.replaceCache(entries)
+	return nil
 }
 
 func (s *Service) reloadFromDB(ctx context.Context) error {

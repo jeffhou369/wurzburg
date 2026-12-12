@@ -81,7 +81,7 @@ func TestClusterA_AuditOUIAndAutoPurge(t *testing.T) {
 			t.Errorf("預期 VMware, Inc.，實際 %q", got)
 		}
 		// 內建快照只收錄真實前綴；虛構的長前綴範例只存在於測試資料，不得命中
-		if got := ouiSvc.Lookup("70:B3:D5:12:34:56"); got != "未知" {
+		if got := ouiSvc.Lookup("70:B3:D5:12:34:56"); got != "IEEE Registration Authority" {
 			t.Errorf("內建快照不應含虛構長前綴，實際 %q", got)
 		}
 		// 查不到回傳「未知」
