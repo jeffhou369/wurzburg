@@ -1,0 +1,31 @@
+# 版本控制與本機工作資料
+.git
+**/.git
+.playwright-cli
+.project-memory
+
+# 環境設定、私鑰與憑證
+**/.env*
+infra/certs
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.crt
+**/id_rsa
+**/id_dsa
+**/id_ecdsa
+**/id_ed25519
+
+# 宿主機相依套件與建置產物
+**/node_modules
+src/frontend/.angular
+src/frontend/dist
+src/backend/wurzburg
+src/backend/internal/static/dist/*
+!src/backend/internal/static/dist/.gitkeep
+
+# 測試輸出
+**/coverage
+**/test-results
+**/playwright-report
