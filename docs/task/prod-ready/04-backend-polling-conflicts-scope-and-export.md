@@ -40,6 +40,7 @@ Blocked by: 01
 ## Comments
 
 - 契約補充：`POST /api/v1/sync/trigger` 明列 `409 sync_in_progress` 與 `503 shutting_down`，兩者皆使用共用 `ErrorResponse`。
+- 唯讀檢視：`20261201000101` 將 `subnet_gateways.vrf_config_id` 以可空欄位加入，依交換器與 VRF 名稱回填，當時無法配對的列由該遷移清除；目前採集寫入均帶 VRF 來源 ID，但未證明現存 `NULL` 可無損回填。`ip_records` 已有 `presence`、`registration` 個別索引，沒有涵蓋 `offline_since` 的清除用索引；尚無執行計畫或量測證明需要新增。本次不新增遷移，也不另行清理 `NULL` 歷史資料。
 
 ## 參考
 
