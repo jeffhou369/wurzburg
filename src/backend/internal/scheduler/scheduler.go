@@ -15,6 +15,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
+	"github.com/jeffhou369/wurzburg/backend/internal/collector"
 	"github.com/jeffhou369/wurzburg/backend/internal/crypto"
 	"github.com/jeffhou369/wurzburg/backend/internal/interfaces"
 	"github.com/jeffhou369/wurzburg/backend/internal/pipeline"
@@ -191,9 +192,14 @@ func (s *Scheduler) Wait(ctx context.Context) error {
 	}
 }
 
+type pollInput struct {
+	interfaces.VRFReadInput
+	credentials collector.EncryptedCredentials
+}
+
 type switchBatch struct {
 	switchID int64
-	inputs   []interfaces.VRFReadInput
+	inputs   []pollInput
 }
 
 // RunCycle 同步執行一個輪詢節拍，供需要直接驅動輪次的呼叫端使用。
@@ -400,29 +406,17 @@ func (s *Scheduler) loadEnabledBatches(ctx context.Context) ([]switchBatch, erro
 	}
 	defer func() { _ = rows.Close() }()
 
-	batchMap := make(map[int64][]interfaces.VRFReadInput)
+	batchMap := make(map[int64][]pollInput)
 	var order []int64
 
 	for rows.Next() {
-		var in interfaces.VRFReadInput
-		var commEnc, authPassEnc, privPassEnc string
+		var in pollInput
 		if err := rows.Scan(
 			&in.ConfigRevision, &in.SwitchID, &in.VRFConfigID, &in.MgmtIP, &in.Platform, &in.SNMPVersion, &in.SNMPPort, &in.TimeoutMs,
-			&in.VRFName, &in.SNMPContext, &commEnc,
-			&in.V3Username, &in.V3AuthProto, &authPassEnc, &in.V3PrivProto, &privPassEnc,
+			&in.VRFName, &in.SNMPContext, &in.credentials.Community,
+			&in.V3Username, &in.V3AuthProto, &in.credentials.AuthPass, &in.V3PrivProto, &in.credentials.PrivPass,
 		); err != nil {
 			return nil, err
-		}
-		if h := s.cipher; h != nil {
-			if commEnc != "" {
-				in.SNMPCommunity, _ = h.Decrypt(commEnc)
-			}
-			if authPassEnc != "" {
-				in.V3AuthPass, _ = h.Decrypt(authPassEnc)
-			}
-			if privPassEnc != "" {
-				in.V3PrivPass, _ = h.Decrypt(privPassEnc)
-			}
 		}
 		if _, seen := batchMap[in.SwitchID]; !seen {
 			order = append(order, in.SwitchID)

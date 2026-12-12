@@ -78,7 +78,7 @@ func (s *Scheduler) pruneUnrestoredPolls(batches []switchBatch) {
 	var current map[int64]unrestoredPoll
 	for _, batch := range batches {
 		for _, input := range batch.inputs {
-			if p, ok := s.unrestoredPolls[input.VRFConfigID]; ok && p.matches(input) {
+			if p, ok := s.unrestoredPolls[input.VRFConfigID]; ok && p.matches(input.VRFReadInput) {
 				if current == nil {
 					current = make(map[int64]unrestoredPoll)
 				}
@@ -116,7 +116,8 @@ func (s *Scheduler) retryPollRestore(ctx context.Context, input interfaces.VRFRe
 
 // pollOneWithRetry 讀取單一 VRF。未取消的讀取錯誤立即重試一次。
 // 只有已確認結案的成功或失敗才送整併；失效、取消或無法登記的輪次都不送。
-func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFReadInput) (_ *interfaces.PollOutput, _ bool, storeErr error) {
+func (s *Scheduler) pollOneWithRetry(ctx context.Context, attempt pollInput) (_ *interfaces.PollOutput, _ bool, storeErr error) {
+	input := attempt.VRFReadInput
 	if ctx.Err() != nil {
 		return nil, false, nil
 	}
@@ -169,10 +170,16 @@ func (s *Scheduler) pollOneWithRetry(ctx context.Context, input interfaces.VRFRe
 		return nil, false, nil
 	}
 
-	out, err := s.collector.Collect(ctx, input)
-	retried := err != nil && ctx.Err() == nil
-	if retried {
-		out, err = s.collector.Collect(ctx, input)
+	// 本機解密失敗直接登記這筆 VRF 的讀取失敗，不發出請求或重試。
+	readInput, err := attempt.credentials.Resolve(s.cipher, input)
+	var out *interfaces.PollOutput
+	retried := false
+	if err == nil {
+		out, err = s.collector.Collect(ctx, readInput)
+		retried = err != nil && ctx.Err() == nil
+		if retried {
+			out, err = s.collector.Collect(ctx, readInput)
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, false, nil
