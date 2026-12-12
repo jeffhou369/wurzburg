@@ -63,7 +63,7 @@ export class AuthService {
   }
 
   /**
-   * 登出：請後端讓工作階段失效，再清除前端的使用者。
+   * 登出：請後端結束工作階段，再清除前端登入狀態。
    * 後端回應失敗（例如工作階段早已逾時）也一樣清除，畫面上不可留下已登入的狀態。
    */
   logout(): Observable<void> {
@@ -80,11 +80,6 @@ export class AuthService {
   ensureSession(): Observable<CurrentUser | null> {
     const existing = this.currentUser();
     return existing ? of(existing) : this.restoreSession();
-  }
-
-  /** 僅在已有使用者時調整角色（展示頁用）；未登入時不會憑空建立使用者。 */
-  setRole(role: UserRole): void {
-    this.currentUser.update((u) => (u ? { ...u, role } : u));
   }
 
   /** 改密碼成功後標記不再需要強制變更。 */

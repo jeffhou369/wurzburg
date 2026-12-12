@@ -9,6 +9,7 @@ import { ChangePasswordPage } from './features/auth/change-password.page';
 import { LoginPage } from './features/auth/login.page';
 import { ConflictsPage } from './features/conflicts/conflicts.page';
 import { NotificationsPage } from './features/notifications/notifications.page';
+import { AdminSettingsComponent } from './features/settings/admin-settings.component';
 import { AuthSettingsComponent } from './features/settings/auth-settings.component';
 import { CampusSettingsComponent } from './features/settings/campus-settings.component';
 import { MailSettingsComponent } from './features/settings/mail-settings.component';
@@ -16,7 +17,6 @@ import { OuiSettingsComponent } from './features/settings/oui-settings.component
 import { RetentionSettingsComponent } from './features/settings/retention-settings.component';
 import { SettingsPage } from './features/settings/settings.page';
 import { SetupWizardDialogComponent } from './features/settings/setup-wizard.dialog';
-import { ShowcasePage } from './features/showcase/showcase.page';
 import { SubnetsPage } from './features/subnets/subnets.page';
 import { SwitchesPage } from './features/switches/switches.page';
 import { UnfinishedChecklistComponent } from './features/workbench/unfinished-checklist.component';
@@ -43,6 +43,7 @@ const STYLED_COMPONENTS: Type<unknown>[] = [
   LoginPage,
   ConflictsPage,
   NotificationsPage,
+  AdminSettingsComponent,
   AuthSettingsComponent,
   CampusSettingsComponent,
   MailSettingsComponent,
@@ -50,7 +51,6 @@ const STYLED_COMPONENTS: Type<unknown>[] = [
   RetentionSettingsComponent,
   SettingsPage,
   SetupWizardDialogComponent,
-  ShowcasePage,
   SubnetsPage,
   SwitchesPage,
   UnfinishedChecklistComponent,
