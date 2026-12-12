@@ -2562,6 +2562,15 @@ export interface paths {
             'application/json': components['schemas']['OUIStatus'];
           };
         };
+        /** @description 請求所宣告的本文長度超過 32 MiB（含 multipart 分隔線與欄位），匯入未開始。 */
+        413: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
         /** @description 未提供檔案或檔案內容無效（例如 IEEE 登錄類別未知、指派前綴與登錄類別長度不符）。錯誤不回顯資料列。 */
         422: {
           headers: {
@@ -3347,7 +3356,8 @@ export interface components {
     /**
      * @description 錯誤回應。各操作未個別列出的錯誤狀態碼一律使用這個格式，常見的有：
      *     401 未登入或工作階段逾時、403 權限不足（含首次登入尚未修改密碼）、404 找不到資源、
-     *     409 狀態不允許該動作、422 輸入驗證失敗、500 伺服器內部錯誤。
+     *     409 狀態不允許該動作、413 請求本文過大（request_too_large）、422 輸入驗證失敗、500 伺服器內部錯誤。
+     *     一般 API 的請求本文上限為 1 MiB；OUI 檔案上傳為 32 MiB，包含整份 multipart 表單。
      */
     Error: {
       headers: {
