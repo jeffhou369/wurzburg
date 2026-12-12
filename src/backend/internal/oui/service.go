@@ -1,6 +1,14 @@
+// Package oui 提供離線 OUI 廠商查詢與 CSV 匯入。
+//
+// 內建快照於 2026-12-12 從 IEEE MA-L CSV 離線產生，共 40,677 個前綴。
+// 來源網址：https://standards-oui.ieee.org/oui/oui.csv
+// 來源 CSV 的 SHA-256：0f3d3eee7c3a4cec2723b7554e10e1955bf3d86c71bc1491fb3bee21e34f622e
+// 成品 gzip 的 SHA-256：385ea01881e8cf52abe14e40a2d0a39b71c39c0f07707a7a03ceb14d13ff94cd
 package oui
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -18,8 +26,8 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 )
 
-//go:embed oui-snapshot.csv
-var embeddedSnapshot string
+//go:embed oui-snapshot.csv.gz
+var embeddedSnapshot []byte
 
 type Entry struct {
 	Prefix       string
@@ -90,12 +98,18 @@ func (s *Service) EnsureLoaded(ctx context.Context) error {
 		}
 	}
 
-	entries, err := parseOUI(ctx, strings.NewReader(embeddedSnapshot))
+	reader, err := gzip.NewReader(bytes.NewReader(embeddedSnapshot))
 	if err != nil {
-		return fmt.Errorf("解析內建 OUI 快照失敗: %w", err)
+		return fmt.Errorf("開啟內建 OUI gzip 快照失敗: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	entries, err := parseOUI(ctx, reader)
+	if err != nil {
+		return fmt.Errorf("讀取內建 OUI 快照失敗: %w", err)
 	}
 	if s.db != nil {
-		if err := s.saveEntries(ctx, "2026-11-11-builtin", "oui-snapshot.csv", "system", entries); err != nil {
+		if err := s.saveEntries(ctx, "2026-12-12-builtin", "oui-snapshot.csv.gz", "system", entries); err != nil {
 			return err
 		}
 	}
