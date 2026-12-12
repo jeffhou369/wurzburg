@@ -133,10 +133,11 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return 0, err
 		}
-		if err = json.NewDecoder(r.Body).Decode(&p); err != nil {
+		in := switchInput{switchPayload: &p}
+		if err = json.NewDecoder(r.Body).Decode(&in); err != nil {
 			return 0, invalidInput("無效的設定格式")
 		}
-		if err = validateSwitchPayload(&p, false); err != nil {
+		if err = validateSwitchPayload(in, false); err != nil {
 			return 0, invalidInput(err.Error())
 		}
 		if p.Enabled != nil {
@@ -174,11 +175,15 @@ func (h *Handler) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	_, ok := h.change(w, r, "switch.delete", func(tx *sql.Tx, id int64) (int64, error) {
-		if err := h.removeSource(r.Context(), tx, id, 0); err != nil {
+		if err := h.removeSource(ctx, tx, id, 0); err != nil {
 			return 0, err
 		}
-		_, err := tx.ExecContext(r.Context(), `DELETE FROM switches WHERE id=?`, id)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM undetermined_prefixes WHERE switch_id=?`, id); err != nil {
+			return 0, err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM switches WHERE id=?`, id)
 		return 0, err
 	})
 	if ok {

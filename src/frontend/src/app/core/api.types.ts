@@ -11,7 +11,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** 基礎存活檢查 */
+    /** 基礎 Liveness 檢查 */
     get: {
       parameters: {
         query?: never;
@@ -51,7 +51,7 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** 詳細健康檢查（不含機敏資訊） */
+    /** 詳細健康檢查（Readiness，不含機敏資訊） */
     get: {
       parameters: {
         query?: never;
@@ -61,8 +61,17 @@ export interface paths {
       };
       requestBody?: never;
       responses: {
-        /** @description 正常 */
+        /** @description 正常（資料庫連線就緒） */
         200: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['HealthStatus'];
+          };
+        };
+        /** @description 降級（資料庫斷線或尚未設定） */
+        503: {
           headers: {
             [name: string]: unknown;
           };
@@ -841,6 +850,24 @@ export interface paths {
             'application/json': components['schemas']['MessageResponse'];
           };
         };
+        /** @description 已有同步輪次正在執行，不受理本次請求（`sync_in_progress`）；不代表既有輪次的寫入已取消 */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
+        /** @description 系統正在關閉，已停止受理新的同步請求（`shutting_down`）；不代表先前已受理的輪次已結束，或其寫入已取消 */
+        503: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
         default: components['responses']['Error'];
       };
     };
@@ -1029,7 +1056,7 @@ export interface paths {
             };
           };
         };
-        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`、`confirmation_required`）；需重新預覽 */
+        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`）；需重新預覽 */
         409: {
           headers: {
             [name: string]: unknown;
@@ -1066,6 +1093,15 @@ export interface paths {
             [name: string]: unknown;
           };
           content?: never;
+        };
+        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`）；需重新預覽 */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
         };
         default: components['responses']['Error'];
       };
@@ -1235,7 +1271,7 @@ export interface paths {
             'application/json': components['schemas']['SubnetDetail'];
           };
         };
-        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`、`confirmation_required`）；需重新預覽 */
+        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`）；需重新預覽 */
         409: {
           headers: {
             [name: string]: unknown;
@@ -1331,7 +1367,7 @@ export interface paths {
             'application/json': components['schemas']['ExclusionRange'];
           };
         };
-        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`、`confirmation_required`）；需重新預覽 */
+        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`）；需重新預覽 */
         409: {
           headers: {
             [name: string]: unknown;
@@ -1425,6 +1461,15 @@ export interface paths {
           };
           content: {
             'application/json': components['schemas']['ExclusionRange'];
+          };
+        };
+        /** @description 尚未預覽確認，或預覽後資料已異動（`preview_mismatch`）；需重新預覽 */
+        409: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
           };
         };
         default: components['responses']['Error'];
@@ -1574,6 +1619,9 @@ export interface paths {
           /** @description 有擁有者且已到期或將於提醒提前天數內到期，可搭配 owner_me 限定自己的待確認登記。 */
           pending_confirmation?: boolean;
           has_conflict?: boolean;
+          owner_me?: boolean;
+          sort_by?: 'ip_address' | 'last_seen_at' | 'expires_at' | 'owner_username';
+          sort_dir?: 'asc' | 'desc';
         };
         header?: never;
         path?: never;
@@ -2482,7 +2530,13 @@ export interface paths {
       };
     };
     put?: never;
-    /** 上傳並替換本地 OUI 資料檔 */
+    /**
+     * 上傳並替換本地 OUI 資料檔
+     * @description 以 multipart/form-data 的 `file` 欄位上傳 CSV。支援自訂二欄（prefix、vendor）或三欄（prefix、bitlen、vendor）格式，
+     *     以及四欄標準 IEEE CSV（Registry、Assignment、Organization Name、Organization Address）。
+     *     IEEE 登錄類別 MA-L、MA-M、MA-S 的指派前綴分別須為 6、7、9 位 ASCII 十六進位數字，分別對應 /24、/28、/36，可在同一檔案並存。
+     *     地址欄位須存在，內容可為空，不會匯入字典。
+     */
     post: {
       parameters: {
         query?: never;
@@ -2499,13 +2553,43 @@ export interface paths {
         };
       };
       responses: {
-        /** @description 匯入成功 */
+        /** @description 匯入成功且已完成既有 IP 紀錄的廠商名稱重算，回傳新版 OUI 字典的匯入資訊。 */
         200: {
           headers: {
             [name: string]: unknown;
           };
           content: {
             'application/json': components['schemas']['OUIStatus'];
+          };
+        };
+        /** @description 請求所宣告的本文長度超過 32 MiB（含 multipart 分隔線與欄位），匯入未開始。 */
+        413: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
+        /** @description 未提供檔案或檔案內容無效（例如 IEEE 登錄類別未知、指派前綴與登錄類別長度不符）。錯誤不回顯資料列。 */
+        422: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
+          };
+        };
+        /**
+         * @description 伺服器內部錯誤。若錯誤代碼為 `oui_recompute_failed`，代表新字典已提交，但 IP 紀錄的廠商名稱未全部重算。
+         *     已完成的批次會保留；可安全地重新上傳同一份檔案重試。
+         */
+        500: {
+          headers: {
+            [name: string]: unknown;
+          };
+          content: {
+            'application/json': components['schemas']['ErrorResponse'];
           };
         };
         default: components['responses']['Error'];
@@ -2662,13 +2746,20 @@ export interface components {
       };
     };
     HealthStatus: {
-      /** @example ok */
-      status: string;
+      /**
+       * @description 服務就緒狀態；資料庫連線正常時為 ok（HTTP 200），資料庫斷線或未設定時為 degraded（HTTP 503）
+       * @example ok
+       * @enum {string}
+       */
+      status: 'ok' | 'degraded';
       /** Format: date-time */
       timestamp: string;
       /** @enum {string} */
       database: 'connected' | 'disconnected' | 'unconfigured';
-      /** @example Würzburg */
+      /**
+       * @description 園區顯示名稱（優先自資料庫動態讀取最新設定，資料庫不可用時退回環境變數預設值）
+       * @example Würzburg
+       */
       campus: string;
     };
     CurrentUser: {
@@ -2756,8 +2847,16 @@ export interface components {
       notes?: string;
       /** @description SNMPv3 使用者名稱（僅 SNMPv3 且已設定時回傳） */
       v3_username?: string;
-      v3_auth_protocol?: string;
-      v3_priv_protocol?: string;
+      /**
+       * @description SNMPv3 驗證協定（僅 SNMPv3 且已設定時回傳；大寫識別字）
+       * @enum {string}
+       */
+      v3_auth_protocol?: 'SHA' | 'SHA256' | 'MD5';
+      /**
+       * @description SNMPv3 加密協定（僅 SNMPv3 且已設定時回傳；大寫識別字）
+       * @enum {string}
+       */
+      v3_priv_protocol?: 'AES' | 'AES128' | 'DES';
       /** @description 若未設定額外 VRF 讀取設定，提示可能缺少 VRF 內位址 */
       has_v3_warning?: boolean;
       /** @description 是否已儲存 SNMPv3 驗證密碼（Secret 本身不回顯） */
@@ -2783,11 +2882,17 @@ export interface components {
       /** Format: password */
       snmp_community?: string;
       v3_username?: string;
-      /** @enum {string} */
+      /**
+       * @description SNMPv3 驗證協定（須採大寫：SHA、SHA256 或 MD5；建立時未提供則預設 SHA256）
+       * @enum {string}
+       */
       v3_auth_protocol?: 'SHA' | 'SHA256' | 'MD5';
       /** Format: password */
       v3_auth_pass?: string;
-      /** @enum {string} */
+      /**
+       * @description SNMPv3 加密協定（須採大寫：AES、AES128 或 DES；建立時未提供則預設 AES）
+       * @enum {string}
+       */
       v3_priv_protocol?: 'AES' | 'AES128' | 'DES';
       /** Format: password */
       v3_priv_pass?: string;
@@ -2811,11 +2916,17 @@ export interface components {
       /** Format: password */
       snmp_community?: string;
       v3_username?: string;
-      /** @enum {string} */
+      /**
+       * @description SNMPv3 驗證協定（須採大寫：SHA、SHA256 或 MD5；建立時未提供則預設 SHA256）
+       * @enum {string}
+       */
       v3_auth_protocol?: 'SHA' | 'SHA256' | 'MD5';
       /** Format: password */
       v3_auth_pass?: string;
-      /** @enum {string} */
+      /**
+       * @description SNMPv3 加密協定（須採大寫：AES、AES128 或 DES；建立時未提供則預設 AES）
+       * @enum {string}
+       */
       v3_priv_protocol?: 'AES' | 'AES128' | 'DES';
       /** Format: password */
       v3_priv_pass?: string;
@@ -2850,7 +2961,7 @@ export interface components {
     SyncStatus: {
       /** @description 是否有同步輪次正在執行 */
       in_progress: boolean;
-      /** @description 最近一輪是否有 VRF 讀取設定讀取失敗 */
+      /** @description 上一輪輪詢尚未結束而跳過本輪定時啟動時為 true（不代表單筆 VRF 讀取設定失敗） */
       round_incomplete: boolean;
       /**
        * Format: date-time
@@ -2989,12 +3100,31 @@ export interface components {
       sightings: components['schemas']['ARPSighting'][];
       events: components['schemas']['IPEvent'][];
     };
+    /** @description 批次動作在 select_all_filtered 為 true 時套用之篩選條件（與 IP 紀錄清單查詢參數對齊） */
+    BatchFilter: {
+      search?: string;
+      /** Format: int64 */
+      subnet_id?: number;
+      /** Format: int64 */
+      switch_id?: number;
+      /** @enum {string} */
+      presence?: '' | 'online' | 'offline';
+      /** @enum {string} */
+      registration?: '' | 'unregistered' | 'registered' | 'expired';
+      expiring_soon?: boolean;
+      pending_confirmation?: boolean;
+      has_conflict?: boolean;
+      owner_me?: boolean;
+      /** @enum {string} */
+      sort_by?: '' | 'ip_address' | 'last_seen_at' | 'expires_at' | 'owner_username';
+      /** @enum {string} */
+      sort_dir?: '' | 'asc' | 'desc';
+    };
     BatchTargetSelector: {
       ip_record_ids?: number[];
       /** @default false */
       select_all_filtered: boolean;
-      /** @description 當 select_all_filtered 為 true 時套用之篩選條件 */
-      filter?: Record<string, never>;
+      filter?: components['schemas']['BatchFilter'];
     };
     RegisterActionRequest: components['schemas']['BatchTargetSelector'] & {
       /** Format: email */
@@ -3089,6 +3219,8 @@ export interface components {
       /** @enum {string} */
       notif_type: 'unregistered_digest' | 'expiry_reminder';
       is_notified: boolean;
+      /** @description 是否處於郵件已送交中繼但投遞狀態待核對（或尚在投遞保留期內） */
+      delivery_pending?: boolean;
       /** Format: date-time */
       notified_at: string;
       /** Format: date-time */
@@ -3224,7 +3356,8 @@ export interface components {
     /**
      * @description 錯誤回應。各操作未個別列出的錯誤狀態碼一律使用這個格式，常見的有：
      *     401 未登入或工作階段逾時、403 權限不足（含首次登入尚未修改密碼）、404 找不到資源、
-     *     409 狀態不允許該動作、422 輸入驗證失敗、500 伺服器內部錯誤。
+     *     409 狀態不允許該動作、413 請求本文過大（request_too_large）、422 輸入驗證失敗、500 伺服器內部錯誤。
+     *     一般 API 的請求本文上限為 1 MiB；OUI 檔案上傳為 32 MiB，包含整份 multipart 表單。
      */
     Error: {
       headers: {

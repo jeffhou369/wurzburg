@@ -1,3 +1,4 @@
+import { CampusTime } from '../../core/campus-time.service';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { LucideUpload } from '@lucide/angular';
@@ -34,7 +35,7 @@ type OUIStatus = components['schemas']['OUIStatus'];
             <dt>{{ text.status.importedBy }}</dt>
             <dd>
               {{ st.imported_by }}{{ text.status.timeOpen
-              }}<span class="font-mono">{{ st.imported_at }}</span
+              }}<span class="font-mono">{{ formatTime(st.imported_at) }}</span
               >{{ text.status.timeClose }}
             </dd>
           </div>
@@ -110,6 +111,7 @@ type OUIStatus = components['schemas']['OUIStatus'];
   ],
 })
 export class OuiSettingsComponent implements OnInit {
+  private readonly campusTime = inject(CampusTime);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
   protected readonly text = OUI_TEXT;
@@ -158,5 +160,9 @@ export class OuiSettingsComponent implements OnInit {
           );
         },
       });
+  }
+
+  formatTime(iso?: string | null): string {
+    return this.campusTime.format(iso);
   }
 }

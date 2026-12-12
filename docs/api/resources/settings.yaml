@@ -179,6 +179,11 @@ paths:
     post:
       tags: [Settings]
       summary: 上傳並替換本地 OUI 資料檔
+      description: |
+        以 multipart/form-data 的 `file` 欄位上傳 CSV。支援自訂二欄（prefix、vendor）或三欄（prefix、bitlen、vendor）格式，
+        以及四欄標準 IEEE CSV（Registry、Assignment、Organization Name、Organization Address）。
+        IEEE 登錄類別 MA-L、MA-M、MA-S 的指派前綴分別須為 6、7、9 位 ASCII 十六進位數字，分別對應 /24、/28、/36，可在同一檔案並存。
+        地址欄位須存在，內容可為空，不會匯入字典。
       requestBody:
         required: true
         content:
@@ -192,11 +197,31 @@ paths:
                   format: binary
       responses:
         '200':
-          description: 匯入成功
+          description: 匯入成功且已完成既有 IP 紀錄的廠商名稱重算，回傳新版 OUI 字典的匯入資訊。
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/OUIStatus'
+        '413':
+          description: 請求所宣告的本文長度超過 32 MiB（含 multipart 分隔線與欄位），匯入未開始。
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/ErrorResponse'
+        '422':
+          description: 未提供檔案或檔案內容無效（例如 IEEE 登錄類別未知、指派前綴與登錄類別長度不符）。錯誤不回顯資料列。
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/ErrorResponse'
+        '500':
+          description: |
+            伺服器內部錯誤。若錯誤代碼為 `oui_recompute_failed`，代表新字典已提交，但 IP 紀錄的廠商名稱未全部重算。
+            已完成的批次會保留；可安全地重新上傳同一份檔案重試。
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/ErrorResponse'
         default:
           $ref: './common.yaml#/components/responses/Error'
 

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"log/slog"
+	"sync"
 
 	"github.com/jeffhou369/wurzburg/backend/internal/accounts"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
@@ -37,8 +38,11 @@ type Modules struct {
 	Scheduler *scheduler.Scheduler
 	// Notifications 的 Tick 依時鐘觸發到期的通知工作（未登記彙整、每週總表、到期催認）。
 	Notifications *notifications.SchedulerTracker
-	// Maintenance 的 Tick 依時鐘觸發每日維護（自動清除）。
+	// Maintenance 的 Tick 清理工作階段與登入限流，並依園區日期觸發 IP 紀錄自動清除。
 	Maintenance *purge.MaintenanceScheduler
+
+	loopsOnce sync.Once
+	loopsDone chan struct{}
 }
 
 // Mount 建立所有業務功能模組並把路由掛載到 srv。
@@ -47,6 +51,7 @@ func Mount(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock)
 }
 
 // MountWithADRoots 可指定此執行個體信任的目錄服務憑證；正式環境預設沿用系統信任庫。
+// ctx 也是輪詢排程器的服務生命週期，即使未啟動定時迴圈也適用。
 func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk clock.Clock, roots *x509.CertPool) *Modules {
 	ouiSvc := oui.NewService(db, clk, srv.Audit)
 	if err := ouiSvc.EnsureLoaded(ctx); err != nil {
@@ -67,7 +72,7 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 	snmpCol := collector.NewSNMPCollector(clk)
 	switchesHandler := switches.NewHandler(db, clk, srv.Cipher, srv.Audit, snmpCol)
 	pipe := pipeline.New(scopeSvc, reconcileSvc)
-	sched := scheduler.New(db, clk, srv.Cipher, srv.Settings, srv.Audit, snmpCol, pipe)
+	sched := scheduler.NewWithContext(ctx, db, clk, srv.Cipher, srv.Settings, srv.Audit, snmpCol, pipe)
 	dashHandler := dashboard.NewHandler(db, clk, sched)
 	ipHandler := iprecords.NewHandler(db, clk, srv.Settings, srv.Audit)
 
@@ -93,17 +98,73 @@ func MountWithADRoots(ctx context.Context, srv *server.Server, db *sql.DB, clk c
 		wizardHandler,
 	)
 
+	maintenance := purge.NewMaintenanceScheduler(purgeSvc, clk)
+	maintenance.SetLoginRateCleanup(accountsHandler.CleanupLoginRateLimits)
 	return &Modules{
 		Scheduler:     sched,
 		Notifications: notifTracker,
-		Maintenance:   purge.NewMaintenanceScheduler(purgeSvc, clk),
+		Maintenance:   maintenance,
 	}
 }
 
-// StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢、通知排程與每日維護。
-// 各迴圈在 ctx 結束時停止。
+// StartBackgroundLoops 啟動以實際時間驅動的背景迴圈：每 3 分鐘一輪 SNMP 輪詢，另有通知排程與定期維護（含工作階段清理與每日 IP 紀錄自動清除）。
+// 各迴圈在 ctx 結束時停止，可透過 Wait 等待全部背景任務安全收束。
 func (m *Modules) StartBackgroundLoops(ctx context.Context) {
-	go m.Scheduler.StartBackgroundLoop(ctx)
-	go m.Notifications.StartBackgroundLoop(ctx)
-	go m.Maintenance.StartBackgroundLoop(ctx)
+	var loops []func(context.Context)
+	if m.Scheduler != nil {
+		loops = append(loops, m.Scheduler.StartBackgroundLoop)
+	}
+	if m.Notifications != nil {
+		loops = append(loops, m.Notifications.StartBackgroundLoop)
+	}
+	if m.Maintenance != nil {
+		loops = append(loops, m.Maintenance.StartBackgroundLoop)
+	}
+	m.startLoops(ctx, loops...)
+}
+
+func (m *Modules) startLoops(ctx context.Context, loops ...func(context.Context)) <-chan struct{} {
+	m.loopsOnce.Do(func() {
+		m.loopsDone = make(chan struct{})
+		if len(loops) == 0 {
+			close(m.loopsDone)
+			return
+		}
+
+		var wg sync.WaitGroup
+		for _, loop := range loops {
+			if loop == nil {
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				loop(ctx)
+			}()
+		}
+		// 登錄完畢才等待；重複呼叫 Wait 只共用完成訊號，不另外建立 goroutine。
+		go func() {
+			wg.Wait()
+			close(m.loopsDone)
+		}()
+	})
+	return m.loopsDone
+}
+
+// Wait 封住尚未啟動的迴圈入口，停止輪詢排程，並等待迴圈和已受理的輪次退出。
+// 通知與維護迴圈由啟動時傳入的 context 停止。若等待期限先到，回傳 ctx 的錯誤。
+func (m *Modules) Wait(ctx context.Context) error {
+	loopsDone := m.startLoops(ctx)
+	if m.Scheduler != nil {
+		m.Scheduler.Stop()
+	}
+	select {
+	case <-loopsDone:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if m.Scheduler != nil {
+		return m.Scheduler.Wait(ctx)
+	}
+	return nil
 }

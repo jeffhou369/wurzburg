@@ -1,17 +1,21 @@
+// Package oui 提供離線 OUI 廠商查詢與 CSV 匯入。
+//
+// 內建快照於 2026-12-12 從 IEEE MA-L CSV 離線產生，共 40,677 個前綴。
+// 來源網址：https://standards-oui.ieee.org/oui/oui.csv
+// 來源 CSV 的 SHA-256：0f3d3eee7c3a4cec2723b7554e10e1955bf3d86c71bc1491fb3bee21e34f622e
+// 成品 gzip 的 SHA-256：385ea01881e8cf52abe14e40a2d0a39b71c39c0f07707a7a03ceb14d13ff94cd
 package oui
 
 import (
-	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"database/sql"
 	_ "embed"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +26,8 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 )
 
-//go:embed oui-snapshot.csv
-var embeddedSnapshot string
+//go:embed oui-snapshot.csv.gz
+var embeddedSnapshot []byte
 
 type Entry struct {
 	Prefix       string
@@ -37,8 +41,10 @@ type Service struct {
 	clock clock.Clock
 	audit *audit.Logger
 
-	mu    sync.RWMutex
-	byLen map[int]map[string]string // 36 -> prefix9 -> vendor, 28 -> prefix7 -> vendor, 24 -> prefix6 -> vendor
+	// 載入、匯入與重算互斥，但不阻塞查詢；等待中的請求可以取消。
+	operation chan struct{}
+	mu        sync.RWMutex
+	byLen     map[int]map[string]string // 36 -> prefix9 -> vendor, 28 -> prefix7 -> vendor, 24 -> prefix6 -> vendor
 }
 
 func NewService(db *sql.DB, clk clock.Clock, aud *audit.Logger) *Service {
@@ -46,9 +52,10 @@ func NewService(db *sql.DB, clk clock.Clock, aud *audit.Logger) *Service {
 		clk = clock.NewRealClock()
 	}
 	return &Service{
-		db:    db,
-		clock: clk,
-		audit: aud,
+		db:        db,
+		clock:     clk,
+		audit:     aud,
+		operation: make(chan struct{}, 1),
 		byLen: map[int]map[string]string{
 			36: make(map[string]string),
 			28: make(map[string]string),
@@ -57,32 +64,57 @@ func NewService(db *sql.DB, clk clock.Clock, aud *audit.Logger) *Service {
 	}
 }
 
-// EnsureLoaded 若資料庫尚未匯入任何 OUI 資料，自動載入隨產品出貨的快照並建立記憶體索引。
-func (s *Service) EnsureLoaded(ctx context.Context) error {
-	if s.db == nil {
-		entries, _ := ParseOUI(strings.NewReader(embeddedSnapshot))
-		s.replaceCache(entries)
-		return nil
-	}
-
-	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oui_imports`).Scan(&count); err != nil {
-		return fmt.Errorf("檢查 OUI 匯入紀錄失敗: %w", err)
-	}
-
-	if count == 0 {
-		entries, err := ParseOUI(strings.NewReader(embeddedSnapshot))
-		if err != nil {
-			return fmt.Errorf("解析內建 OUI 快照失敗: %w", err)
-		}
-		if err := s.saveEntries(ctx, "2026-11-11-builtin", "oui-snapshot.csv", "system", entries); err != nil {
+func (s *Service) beginOperation(ctx context.Context) error {
+	select {
+	case s.operation <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			s.endOperation()
 			return err
 		}
-		s.replaceCache(entries)
 		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) endOperation() {
+	<-s.operation
+}
+
+// EnsureLoaded 若資料庫尚未匯入任何 OUI 資料，自動載入隨產品出貨的快照並建立記憶體索引。
+func (s *Service) EnsureLoaded(ctx context.Context) error {
+	if err := s.beginOperation(ctx); err != nil {
+		return err
+	}
+	defer s.endOperation()
+
+	if s.db != nil {
+		var count int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM oui_imports`).Scan(&count); err != nil {
+			return fmt.Errorf("檢查 OUI 匯入紀錄失敗: %w", err)
+		}
+		if count != 0 {
+			return s.reloadFromDB(ctx)
+		}
 	}
 
-	return s.reloadFromDB(ctx)
+	reader, err := gzip.NewReader(bytes.NewReader(embeddedSnapshot))
+	if err != nil {
+		return fmt.Errorf("開啟內建 OUI gzip 快照失敗: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	entries, err := parseOUI(ctx, reader)
+	if err != nil {
+		return fmt.Errorf("讀取內建 OUI 快照失敗: %w", err)
+	}
+	if s.db != nil {
+		if err := s.saveEntries(ctx, "2026-12-12-builtin", "oui-snapshot.csv.gz", "system", entries); err != nil {
+			return err
+		}
+	}
+	s.replaceCache(entries)
+	return nil
 }
 
 func (s *Service) reloadFromDB(ctx context.Context) error {
@@ -95,9 +127,13 @@ func (s *Service) reloadFromDB(ctx context.Context) error {
 	var entries []Entry
 	for rows.Next() {
 		var e Entry
-		if err := rows.Scan(&e.Prefix, &e.PrefixLength, &e.VendorName); err == nil {
-			entries = append(entries, e)
+		if err := rows.Scan(&e.Prefix, &e.PrefixLength, &e.VendorName); err != nil {
+			return err
 		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		return err
 	}
 	s.replaceCache(entries)
 	return nil
@@ -156,139 +192,6 @@ func NormalizeHex(input string) string {
 	return b.String()
 }
 
-// ParseOUI 解析專案 CSV 格式 (prefix,bitlen,vendor) 或簡化雙欄格式 (prefix,vendor)。
-func ParseOUI(r io.Reader) ([]Entry, error) {
-	scanner := bufio.NewScanner(r)
-	var entries []Entry
-	lineNo := 0
-
-	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		cr := csv.NewReader(strings.NewReader(line))
-		cr.FieldsPerRecord = -1
-		cols, err := cr.Read()
-		if err != nil {
-			return nil, fmt.Errorf("第 %d 行 CSV 格式錯誤: %w", lineNo, err)
-		}
-
-		if len(cols) < 2 {
-			return nil, fmt.Errorf("第 %d 行欄位數不足", lineNo)
-		}
-
-		// 跳過標題列
-		if lineNo <= 5 && strings.EqualFold(strings.TrimSpace(cols[0]), "prefix") {
-			continue
-		}
-
-		prefixHex := NormalizeHex(cols[0])
-		if len(prefixHex) != 6 && len(prefixHex) != 7 && len(prefixHex) != 9 {
-			return nil, fmt.Errorf("第 %d 行前綴長度無效 (%s)", lineNo, cols[0])
-		}
-
-		var bitLen int
-		var vendor string
-		if len(cols) >= 3 {
-			bitLen, err = strconv.Atoi(strings.TrimSpace(cols[1]))
-			if err != nil || (bitLen != 24 && bitLen != 28 && bitLen != 36) {
-				return nil, fmt.Errorf("第 %d 行位元長度必須為 24、28 或 36", lineNo)
-			}
-			vendor = strings.TrimSpace(strings.Join(cols[2:], ","))
-		} else {
-			bitLen = len(prefixHex) * 4
-			vendor = strings.TrimSpace(cols[1])
-		}
-
-		if vendor == "" {
-			return nil, fmt.Errorf("第 %d 行廠商名稱不可為空", lineNo)
-		}
-
-		entries = append(entries, Entry{
-			Prefix:       prefixHex,
-			PrefixLength: bitLen,
-			VendorName:   vendor,
-		})
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if len(entries) == 0 {
-		return nil, errors.New("OUI 資料檔不含任何有效項目")
-	}
-
-	return entries, nil
-}
-
-func (s *Service) saveEntries(ctx context.Context, version, filename, importedBy string, entries []Entry) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM oui_entries`); err != nil {
-		return err
-	}
-
-	now := s.clock.Now()
-	stmt, err := tx.PrepareContext(ctx, `INSERT INTO oui_entries (prefix, prefix_length, vendor_name, created_at) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE vendor_name = VALUES(vendor_name)`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-
-	for _, e := range entries {
-		if _, err := stmt.ExecContext(ctx, e.Prefix, e.PrefixLength, e.VendorName, now); err != nil {
-			return err
-		}
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO oui_imports (version, filename, imported_by, entry_count, imported_at) VALUES (?, ?, ?, ?, ?)`,
-		version, filename, importedBy, len(entries), now,
-	); err != nil {
-		return err
-	}
-
-	return tx.Commit()
-}
-
-// RecomputeExistingIPVendors 重新計算既有 IP 紀錄的廠商名稱快照。
-func (s *Service) RecomputeExistingIPVendors(ctx context.Context) error {
-	if s.db == nil {
-		return nil
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, mac_address FROM ip_records WHERE mac_address != ''`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-
-	type rowUpdate struct {
-		id     int64
-		vendor string
-	}
-	var updates []rowUpdate
-	for rows.Next() {
-		var id int64
-		var mac string
-		if err := rows.Scan(&id, &mac); err == nil {
-			updates = append(updates, rowUpdate{id: id, vendor: s.Lookup(mac)})
-		}
-	}
-
-	for _, u := range updates {
-		_, _ = s.db.ExecContext(ctx, `UPDATE ip_records SET vendor_name = ? WHERE id = ?`, u.vendor, u.id)
-	}
-	return nil
-}
-
 func (s *Service) RegisterRoutes(api chi.Router) {
 	api.With(auth.RequireAdmin).Get("/settings/oui", s.handleGetStatus)
 	api.With(auth.RequireAdmin).Post("/settings/oui", s.handleUpload)
@@ -324,6 +227,9 @@ func (s *Service) handleGetStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
+	// 比 HTTP 伺服器的 30 秒 WriteTimeout 提早停止資料庫工作，保留回應時間。
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無法讀取上傳表單")
 		return
@@ -336,26 +242,40 @@ func (s *Service) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = file.Close() }()
 
-	entries, err := ParseOUI(file)
+	entries, err := parseOUI(ctx, file)
 	if err != nil {
-		auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_oui_format", err.Error())
+		if ctx.Err() != nil {
+			auth.WriteError(w, http.StatusGatewayTimeout, "oui_upload_timeout", "OUI 匯入未開始，請重新上傳")
+		} else {
+			auth.WriteError(w, http.StatusUnprocessableEntity, "invalid_oui_format", err.Error())
+		}
 		return
 	}
+	if err := s.beginOperation(ctx); err != nil {
+		auth.WriteError(w, http.StatusGatewayTimeout, "oui_upload_timeout", "OUI 匯入未開始，請重新上傳")
+		return
+	}
+	defer s.endOperation()
 
-	u := auth.UserFromContext(r.Context())
+	u := auth.UserFromContext(ctx)
 	version := s.clock.Now().Format("2006-01-02T15:04:05Z")
-	if err := s.saveEntries(r.Context(), version, header.Filename, u.Username, entries); err != nil {
+	if err := s.saveEntries(ctx, version, header.Filename, u.Username, entries); err != nil {
 		auth.WriteError(w, http.StatusInternalServerError, "db_error", "儲存 OUI 資料失敗")
 		return
 	}
 
+	// 字典一經提交就切換查詢，即使重算失敗也不能讓此程序繼續使用舊字典。
 	s.replaceCache(entries)
-	_ = s.RecomputeExistingIPVendors(r.Context())
+	if err := s.recomputeExistingIPVendors(ctx); err != nil {
+		auth.WriteError(w, http.StatusInternalServerError, "oui_recompute_failed",
+			"OUI 字典已更新，但 IP 廠商名稱未全部重算；已完成的批次會保留，請重新上傳同一份檔案重試")
+		return
+	}
 
 	if s.audit != nil {
-		s.audit.Log(r.Context(), u.Username, u.Role, r.RemoteAddr, "oui.import", "oui", version,
+		s.audit.Log(ctx, u.Username, u.Role, r.RemoteAddr, "oui.import", "oui", version,
 			fmt.Sprintf("匯入本地 OUI 資料檔 %s（共 %d 筆）", header.Filename, len(entries)), nil)
 	}
 
-	s.handleGetStatus(w, r)
+	s.handleGetStatus(w, r.WithContext(ctx))
 }

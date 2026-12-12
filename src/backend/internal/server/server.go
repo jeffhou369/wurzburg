@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -81,23 +82,27 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 	r := chi.NewRouter()
 
 	// 基礎中介軟體
+	r.Use(responseHeaders)
 	r.Use(middleware.RequestID)
 	r.Use(clientIPMiddleware(s.cfg.TrustedProxies))
 	r.Use(middleware.Recoverer)
 
-	// 健康檢查端點（不需身分驗證，不含機敏資料）
+	// 健康探測不需要工作階段；即使請求帶有 Cookie，也不先查詢資料庫驗證身分。
 	r.Get("/healthz", s.handleHealthz)
 	r.Get("/api/v1/health", s.handleDetailedHealth)
 
 	allowTestHeaders := s.cfg.AppEnv == "test"
 
 	// API 路由群組
-	r.Route("/api/v1", func(api chi.Router) {
+	r.Route("/api/v1", func(router chi.Router) {
+		router.NotFound(writeAPINotFound)
+
+		// 身分驗證與 CSRF 僅套用到已匹配的端點，未知路徑直接回傳 JSON 404。
+		api := router.Group(nil)
 		s.apiRouter = api
 		api.Use(auth.AuthenticateMiddleware(s.Sessions, s.Settings, allowTestHeaders))
 		api.Use(auth.CSRFMiddleware)
-
-		api.Get("/health", s.handleDetailedHealth)
+		api.Use(limitAPIRequestBody)
 
 		// 內建權限檢測示範端點（供基礎測試與診斷使用）
 		api.With(auth.RequireAuth).Get("/auth/check", func(w http.ResponseWriter, r *http.Request) {
@@ -119,8 +124,55 @@ func (s *Server) setupRoutes(registrars ...RouteRegistrar) {
 		}
 	})
 
-	// 前端靜態頁面與 Single Page Application 萬用回退路由
-	r.NotFound(static.SPAHandler().ServeHTTP)
+	// 未掛載的 API 路徑（例如含編碼斜線）也不得回退至前端。
+	spa := static.SPAHandler()
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+		if isAPIPath(r.URL.Path) {
+			writeAPINotFound(w, r)
+			return
+		}
+		spa.ServeHTTP(w, r)
+	})
 
 	s.router = r
+}
+
+func limitAPIRequestBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(1 << 20)
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/settings/oui" {
+			// OUI 上傳沿用表單解析所用的 32 MiB，請求本文上限包含表單欄位與分隔線。
+			limit = 32 << 20
+		}
+		if r.ContentLength > limit {
+			auth.WriteError(w, http.StatusRequestEntityTooLarge, "request_too_large", "請求本文超過大小上限")
+			return
+		}
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAPIPath(path string) bool {
+	return path == "/api/v1" || strings.HasPrefix(path, "/api/v1/")
+}
+
+func writeAPINotFound(w http.ResponseWriter, _ *http.Request) {
+	auth.WriteError(w, http.StatusNotFound, "not_found", "找不到指定的 API 路徑")
+}
+
+func responseHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		// 在路由與驗證前設定，涵蓋公開健康檢查與 API 錯誤，不干涉 SPA 的快取策略。
+		if isAPIPath(r.URL.Path) || r.URL.Path == "/healthz" {
+			h.Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
 }

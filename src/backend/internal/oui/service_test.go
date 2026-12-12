@@ -24,7 +24,7 @@ func TestExamplePrefixesRemainTestOnly(t *testing.T) {
 	if err := service.EnsureLoaded(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := service.Lookup("70:B3:D5:12:34:56"); got != "未知" {
+	if got := service.Lookup("70:B3:D5:12:34:56"); got != "IEEE Registration Authority" {
 		t.Fatalf("正式內建快照不應採用虛構長前綴，查詢結果為 %q", got)
 	}
 }

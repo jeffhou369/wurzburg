@@ -50,7 +50,7 @@ type PaginationMeta = components['schemas']['PaginationMeta'];
                   <td>
                     <span>{{ item.username }}</span>
                     @if (item.user_role) {
-                      <span class="role-tag">{{ item.user_role }}</span>
+                      <span class="role-tag">{{ text.role(item.user_role) }}</span>
                     }
                   </td>
                   <td class="font-mono">{{ item.ip_address }}</td>

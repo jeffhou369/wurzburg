@@ -10,6 +10,7 @@ export const WORKBENCH_TEXT = {
   subtitle: '納管網段內所有 IPv4 位址之即時狀態、ARP 觀測與登記管理',
   sync: {
     running: '同步中',
+    roundIncomplete: '本輪未完成',
     never: '尚未同步',
     succeeded: '最近同步成功',
     failed: '同步有失敗項目',
@@ -17,6 +18,7 @@ export const WORKBENCH_TEXT = {
   aria: {
     unfinishedSettings: '尚未完成的設定',
     dashboard: '統計儀表板',
+    search: '搜尋 IP 紀錄',
     selectPage: '選取本頁全部',
     selectRow: (ip: string) => `選取 ${ip}`,
     copyIp: '複製 IP',
@@ -25,8 +27,8 @@ export const WORKBENCH_TEXT = {
     managedTotal: { label: '納管 IP 總數', sub: (count: number) => `監控 ${count} 台交換器` },
     online: { label: STATUS_TEXT.online, sub: '交換器 ARP 表中尚有紀錄' },
     offline: { label: STATUS_TEXT.offline, sub: '保留歷史紀錄未刪除' },
-    unregisteredOnline: { label: '未登記（在線）', sub: '待負責人完成登記' },
-    expired: { label: STATUS_TEXT.expired, sub: '超過一年待重新確認' },
+    unregisteredOnline: { label: '未登記（在線）', sub: '有待完成登記' },
+    expired: { label: STATUS_TEXT.expired, sub: '已超過有效期待重新確認' },
     conflicts: { label: 'MAC 衝突', sub: '需管理員裁決項目' },
   },
   toolbar: {
@@ -75,6 +77,8 @@ export const WORKBENCH_TEXT = {
     vendor: '廠商：',
     subnet: '網段：',
     state: '狀態：',
+    firstSeen: '首次見到：',
+    lastSeen: '最後見到：',
   },
   form: {
     ownerMail: '擁有者信箱（必填，到期催認寄送至此）',
@@ -83,7 +87,7 @@ export const WORKBENCH_TEXT = {
     notes: '備註',
     notesPublic: '（注意：所有登入者都看得到）',
     ownerUsername: '指定擁有者帳號（選填，留空則登記給自己）',
-    confirm: '重新確認（延長一年）',
+    confirm: '重新確認（延長有效期）',
     release: '釋放',
     register: '完成登記',
     save: '儲存變更',
@@ -107,7 +111,19 @@ export const WORKBENCH_TEXT = {
     sourcesTitle: (count: number) => `目前觀測來源 (${count})`,
     noSources: '目前無任何交換器觀測到此位址。',
     sightingLine: (mac: string, lastSeen: string) => `MAC: ${mac} · 末見: ${lastSeen}`,
+    arpTypeLabel: 'ARP 類型：',
+    arpTypes: {
+      dynamic: '動態',
+      static: '靜態',
+      other: '其他',
+    } as Record<string, string>,
     historyTitle: '變更歷程',
+    eventTypes: {
+      first_seen: '首次發現',
+      online: STATUS_TEXT.online,
+      offline: STATUS_TEXT.offline,
+      mac_changed: '更換 MAC',
+    } as Record<string, string>,
   },
   batchRegister: {
     title: '批次登記未登記之 IP 紀錄',
@@ -134,7 +150,7 @@ export const WORKBENCH_TEXT = {
     registerFailed: '登記失敗',
     saveSucceeded: '變更已儲存',
     saveFailed: '儲存失敗',
-    confirmed: '已延長有效期一年',
+    confirmed: '已完成重新確認，已更新有效期',
     released: '已釋放登記',
     actionFailed: '操作失敗',
     reassigned: '已改派擁有者',

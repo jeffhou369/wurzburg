@@ -5,8 +5,8 @@
 > [!WARNING]
 > **資料安全與備份重要聲明**
 > - 本系統**不內建自動備份與還原功能**。
-> - 刪除 Docker Compose 所管理的具名 volume（`wurzburg-db-data`）將會**永久遺失所有 IP 紀錄、登記資料與稽核紀錄**。
-> - 若遺失加密金鑰（`WURZBURG_SECRET_KEY`），資料庫內的 SNMP 憑證、AD 查詢密碼、RADIUS 共用金鑰與 SMTP 密碼將無法解密，必須透過網頁介面**重新輸入所有機敏憑證**。
+> - 刪除具名 volume `wurzburg-db-data` 會移除 IP 紀錄、登記與稽核紀錄。沒有備份就無法取回資料。
+> - 請依[第 6 節](#6-資料與備份)分開保管備份與對應的 `WURZBURG_SECRET_KEY`；只有資料庫備份，無法取回已加密的憑證。
 
 ---
 
@@ -51,84 +51,65 @@
 
 - Linux 主機（建議 Ubuntu 22.04+ / RHEL 9+ / Debian 12+）或可執行容器之伺服器
 - **Docker Engine** 24.0 以上版本
-- **Docker Compose** v2.20 以上版本（`docker compose` 指令）
+- **Docker Compose** v2.20 以上版本（`docker compose` 指令）；使用 HTTPS 覆寫檔須 v2.24 以上。
 
 ### 2.2 取得程式碼與設定環境變數
 
-1. 取得儲存庫並進入 `infra/` 目錄：
+1. 取得儲存庫後，從儲存庫根目錄建立新部署的環境變數檔。若檔案已存在，下面的指令會拒絕覆蓋；升級請沿用既有設定。
    ```sh
-   git clone https://github.com/jeffhou369/wurzburg.git wurzburg
-   cd wurzburg/infra
-   cp .env.example .env
+   (umask 077; set -C; cat infra/.env.example > infra/.env)
    ```
+2. 在受控的密碼管理工具產生兩組獨立的資料庫密碼及一組 32 位元組的隨機加密金鑰（以 64 字元十六進位表示），編輯 `infra/.env` 填入對應欄位。若使用 OpenSSL 產生金鑰，請用 `-out` 寫入權限僅限操作者的暫存檔，不要輸出到終端機；匯入後依園區政策處置暫存檔。將 `infra/.env` 權限限制為 `0600`，不得提交版控或附在錯誤回報中。
 
-2. 產生一組隨機加密金鑰（供 `WURZBURG_SECRET_KEY` 使用）：
-   ```sh
-   openssl rand -hex 32
-   ```
+| 環境變數名稱 | 說明 | 預設值 |
+| --- | --- | --- |
+| `WURZBURG_IMAGE` | 應用程式映像；建議使用已核准的固定標籤或完整映像摘要 | `logicalis.azurecr.io/wurzburg/web:v0.2.0` |
+| `WURZBURG_SECRET_KEY` | AES-256-GCM 機敏欄位加密金鑰，部署時必填；還原須沿用原值 | 無 |
+| `WURZBURG_ADMIN_USERNAME` | 全新資料庫建立第一位系統管理員時使用 | 無 |
+| `WURZBURG_ADMIN_PASSWORD` | 全新資料庫建立第一位系統管理員時使用，至少 12 個字元；首次登入改完密碼後移除 | 無 |
+| `WURZBURG_DB_NAME` | MariaDB 資料庫名稱 | `wurzburg` |
+| `WURZBURG_DB_USER` | MariaDB 應用程式連線帳號 | `wurzburg` |
+| `WURZBURG_DB_PASSWORD` | MariaDB 應用程式連線密碼，Compose 必填 | 無 |
+| `WURZBURG_DB_ROOT_PASSWORD` | MariaDB root 帳號密碼，Compose 必填 | 無 |
+| `WURZBURG_HTTP_PORT` | 僅用主設定檔時，發布到主機的 HTTP 埠 | `8080` |
+| `WURZBURG_PORT` | 應用程式的監聽埠；主設定檔固定在容器內設為 `8080`，不是主機埠設定 | `8080` |
+| `WURZBURG_DB_HOST`／`WURZBURG_DB_PORT` | 應用程式連線的資料庫主機與埠；主設定檔固定在容器內設定，不從 `infra/.env` 覆寫 | `db`／`3306` |
+| `WURZBURG_CAMPUS_NAME` | 園區顯示名稱（亦可在設定精靈或設定頁修改） | `Würzburg` |
+| `WURZBURG_TIMEZONE` | 園區顯示與排程時區（IANA 格式，資料庫存 UTC） | `Asia/Taipei` |
+| `WURZBURG_ENV` | 執行模式（`production` 或 `development`） | `production` |
+| `WURZBURG_TRUSTED_PROXIES` | 可信任的反向代理（IPv4 或 CIDR，以逗號分隔）。僅採信直接連線來源在清單內的 `X-Real-IP`、`X-Forwarded-For` 與 `X-Forwarded-Proto`，請勿填整個園區網段。使用內附 HTTPS 覆寫檔時會固定為 Nginx 的位址 | 空白（不信任任何代理） |
+| `WURZBURG_EXTRA_CA_FILE` | `app` 容器內額外 CA 的 PEM 檔路徑；須同時設定唯讀掛載，見[第 8 節](#8-驗證來源的注意事項) | 空白（不附加額外 CA） |
 
-3. 編輯剛建立的 `.env`，依照環境需求填入以下環境變數：
-
-| 環境變數名稱 | 說明 | 是否必填 | 預設值 |
-| --- | --- | --- | --- |
-| `WURZBURG_IMAGE` | Compose 使用的應用程式映像，可指定版本標籤或完整 digest | 選填 | `logicalis.azurecr.io/wurzburg/web:v0.1.0` |
-| `WURZBURG_SECRET_KEY` | 用於 AES-256-GCM 加密儲存資料庫內 SNMP/AD/RADIUS/SMTP 機敏密碼之金鑰（建議 32 位元組以上或 64 字元 Hex） | **必填** | 無（空字串將無法儲存任何 Secret） |
-| `WURZBURG_ADMIN_USERNAME` | 首次啟動時自動建立的第一位系統管理員帳號（資料庫已有系統管理員後此變數即不再生效） | 首次必填 | 無 |
-| `WURZBURG_ADMIN_PASSWORD` | 第一位系統管理員之初始密碼（須至少 12 個字元；**首次登入改完密碼後請自 `.env` 移除**） | 首次必填 | 無 |
-| `WURZBURG_DB_NAME` | MariaDB 資料庫名稱 | 選填 | `wurzburg` |
-| `WURZBURG_DB_USER` | MariaDB 應用程式連線帳號 | 選填 | `wurzburg` |
-| `WURZBURG_DB_PASSWORD` | MariaDB 應用程式連線密碼 | **建議修改** | `wurzburg_dev_password` |
-| `WURZBURG_DB_ROOT_PASSWORD` | MariaDB root 帳號密碼 | **建議修改** | `wurzburg_root_dev_password` |
-| `WURZBURG_HTTP_PORT` | 主機對外提供 Web 與 API 之 HTTP 連接埠 | 選填 | `8080` |
-| `WURZBURG_CAMPUS_NAME` | 園區顯示名稱（亦可在設定精靈或設定頁動態修改） | 選填 | `Würzburg` |
-| `WURZBURG_TIMEZONE` | 園區顯示與排程時區（IANA 格式，資料庫一律存 UTC） | 選填 | `Asia/Taipei` |
-| `WURZBURG_ENV` | 執行環境模式（`production` 或 `development`） | 選填 | `production` |
-| `WURZBURG_TRUSTED_PROXIES` | 可信任的反向代理位址（IPv4 或 CIDR，逗號分隔）。只有直接連線來源在清單內時，才採信 `X-Real-IP`／`X-Forwarded-For` 作為客戶端 IP（登入限流與稽核紀錄使用）。**不要設成園區網段或 `0.0.0.0/0`**，否則任何人都能偽造來源 IP。使用本專案的 HTTPS 覆寫檔時會自動設定，不需手動填寫；格式錯誤時程式拒絕啟動 | 選填 | 空白（不信任任何代理） |
+HTTPS 主機埠、憑證路徑及代理網段的變數與預設值，見 [HTTPS 部署指南](../infra/HTTPS-README.md#2-啟用-https)。
 
 ### 2.3 從 Azure Container Registry 啟動
 
 應用程式映像位於 `logicalis.azurecr.io/wurzburg/web`，提供 `linux/amd64` 與 `linux/arm64`。使用具有該儲存庫拉取權限的身分登入。以下指令適用於已執行 `az login` 的 Azure CLI 使用者；已設定 Docker 登入 ACR 的主機可直接執行 Compose 指令。
 
 ```sh
-cd ..
 az acr login --name logicalis
 docker compose --env-file infra/.env -f infra/docker-compose.yml pull
-docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
+docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --wait
 docker compose --env-file infra/.env -f infra/docker-compose.yml ps
 ```
 
-預設標籤為 `v0.1.0`。若要追蹤 `latest`，在 `infra/.env` 將 `WURZBURG_IMAGE` 設為 `logicalis.azurecr.io/wurzburg/web:latest`。若要固定本次發布的多平台映像內容，可使用以下設定。
-
-```env
-WURZBURG_IMAGE=logicalis.azurecr.io/wurzburg/web@sha256:1565124697028ecd7048d591f3ed50fe0bdafcaa345576c479c279f094ecadae
-```
+Compose 與設定範例的預設標籤為 `v0.2.0`，不代表映像已發布或已驗收。開始前請確認指定的版本已核准且可拉取；若要固定映像內容，請向發布管道核對該版本的完整多平台映像摘要。
 
 ### 2.4 維護者重建發布映像
 
-從儲存庫根目錄指定已核定的 Git 標籤。下列指令從該標籤取出 Dockerfile 與原始碼，使用支援 Linux AMD64、ARM64 的 Buildx 建置器，將同一份多平台映像推送到兩個標籤。發布身分需要 `wurzburg/web` 的推送權限。
+本機重建不等於發布。先在對應提交的乾淨副本建置並測試候選映像，不指定 `--push`：
 
 ```sh
-version=v0.1.0
-image=logicalis.azurecr.io/wurzburg/web
-revision=$(git rev-parse "${version}^{commit}")
-az acr login --name logicalis
-git archive "$version" Dockerfile src/backend src/frontend | docker buildx build \
-  --platform linux/amd64,linux/arm64 --pull --no-cache-filter backend-builder \
-  --label "org.opencontainers.image.revision=$revision" \
-  --label "org.opencontainers.image.version=$version" \
-  --label org.opencontainers.image.source=https://github.com/jeffhou369/wurzburg \
-  -t "$image:$version" -t "$image:latest" --push -
-docker buildx imagetools inspect "$image:$version"
-docker buildx imagetools inspect "$image:latest"
+docker build -t wurzburg:local-verify .
 ```
 
-兩次 inspect 顯示的頂層 Digest 應相同，且平台清單應包含 `linux/amd64` 與 `linux/arm64`。
+正式發布時，需核對核准的 Git 標籤、兩個目標平台（`linux/amd64` 與 `linux/arm64`）的成品及其掃描結果；部署使用已驗證的版本標籤或多平台索引摘要。不要把未經驗證的重建成品當成已掃描的成品，也不要在日常安裝或本機驗證時覆寫 `latest`。
 
 ---
 
 ## 3. 首次登入與設定精靈
 
-1. 開啟瀏覽器前往 `http://<主機IP>:8080/`。
+1. 開啟瀏覽器前往園區 HTTPS 網址；只在受信任的隔離網段使用 HTTP 時，改用 `http://<主機IP>:8080/`（或設定的主機埠）。
 2. 於登入頁面選擇「**系統管理員**」頁籤，輸入 `.env` 所設定的 `WURZBURG_ADMIN_USERNAME` 與初始密碼。
 3. 系統會強制要求修改密碼，請輸入至少 12 個字元的新密碼並送出。
 4. **重要安全性動作**：改完密碼後，請立即開啟伺服器上的 `infra/.env`，將 `WURZBURG_ADMIN_USERNAME` 與 `WURZBURG_ADMIN_PASSWORD` 移除或清空。
@@ -153,59 +134,101 @@ docker buildx imagetools inspect "$image:latest"
 > [!CAUTION]
 > 在尚未啟用 HTTPS 之前，系統僅限於**完全受信任的內部隔離網段**中使用。以 HTTP 明文連線時，帳號密碼與工作階段 Cookie 皆有遭網路竊聽之風險（系統管理員首頁「尚未完成的設定」亦會持續提醒「尚未啟用 HTTPS」）。
 
-請將組織核發之憑證與私鑰放置於 `infra/certs/`（`wurzburg.crt` 與 `wurzburg.key`），並搭配選用的 Nginx Compose 疊加設定啟動：
-
-```sh
-docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml pull
-docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.https.yml up -d
-```
-
-詳細憑證製作與埠號調整參數請見 [infra/HTTPS-README.md](../infra/HTTPS-README.md)。
+正式部署請依 [HTTPS 部署指南](../infra/HTTPS-README.md)準備憑證鏈與私鑰、啟用 Nginx Compose 覆寫檔，並從用戶端驗證憑證和服務就緒狀態。園區 CA 若是供 `app` 驗證 AD 伺服器，請另依[第 8 節](#8-驗證來源的注意事項)設定。
 
 ---
 
 ## 5. 「在線」的意義與交換器 ARP 逾時
 
-在 Würzburg 中，IP 紀錄狀態為「**在線**」代表至少一台 ARP 來源交換器目前的 ARP table 中仍包含該 IP 位址。**「在線」不保證裝置此刻在實體層可回應 ping**；當實體設備關機、拔除網路線或離開園區後，交換器必須等待內部的 ARP 條目逾時老化移除，且 Würzburg 連續 2 輪（約 6 分鐘）未觀測到該位址，才會將其判定為「**離線**」。
-
-各平台預設 ARP 逾時時間如下：
-
-| 平台 | 預設 ARP 逾時 | 建議做法 |
-| --- | --- | --- |
-| **Cisco IOS-XE** | **4 小時（14,400 秒）** | 預設時間較長；若希望更快偵測裝置離線，建議於各使用者 VLAN 介面 (`interface VlanX`) 調整：`arp timeout 300`（5 分鐘）或 `600`（10 分鐘）。 |
-| **Cisco NX-OS** | **25 分鐘（1,500 秒）** | 預設較為適中，通常可維持預設；若有更即時的需求，可於介面下調整 `ip arp timeout 300`。 |
+「**在線**」表示至少一台 ARP 來源交換器仍回報該位址，不保證裝置此刻會回應 ping。裝置離開後，需等交換器移除 ARP 條目，且各原有來源連續成功讀取而未回報該位址，達到設定輪數才判定為「**離線**」。預設每 3 分鐘輪詢一次，門檻為 2 輪；讀取失敗不算缺席。請依設備型號、韌體版本與介面設定核對 ARP 逾時；[SNMP 測試資料說明](../test/testdata/snmp/README.md#3-cisco-平台-arp-逾時預設值與出處)列有原廠文件入口與待驗範圍。
 
 ---
 
 ## 6. 資料與備份
 
-備份由部署環境的系統管理者依資料留存需求自行決定。可沿用虛擬化平台備份整台虛擬機，或以部署平台既有工具備份 MariaDB 的具名 volume `wurzburg-db-data`。採用 volume 方式時，應在資料庫一致的狀態取得快照，另以受保護的方式保存同一部署的 `WURZBURG_SECRET_KEY` 與設定。還原時需使用相符的資料與金鑰，才能繼續使用已加密儲存的憑證。
+備份週期、保存期限和還原演練由部署端決定。也可沿用虛擬化平台備份整台虛擬機，或在資料庫一致的狀態下備份 `wurzburg-db-data`；不要直接複製正在寫入的資料目錄。以下是不用停 `app` 的 MariaDB 邏輯備份及獨立還原方式。
 
-刪除具名 volume（例如執行 `docker compose down -v`）會移除登記、設定與稽核資料。是否安排備份、保存多久及是否演練還原，由部署端管理者決定。
+### 6.1 匯出備份
+
+先確認目前 Docker 連線目標及部署設定。備份期間可繼續對 InnoDB 資料表讀寫，但**不要同時升級、套用遷移或變更資料表結構**。從儲存庫根目錄執行，將 `backup_root` 改為已備妥、限制存取且已加密的備份目錄：
+
+```sh
+backup_root=/path/to/encrypted-backups
+(
+  umask 077
+  set -C
+  backup_dir=$(mktemp -d "$backup_root/wurzburg.XXXXXXXX") || exit 1
+  docker compose --env-file infra/.env -f infra/docker-compose.yml exec -T db sh -ec '
+    export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
+    exec mariadb-dump --protocol=socket --user=root --single-transaction \
+      --routines --triggers --skip-add-drop-table "$MARIADB_DATABASE"
+  ' > "$backup_dir/wurzburg.sql" &&
+    test -s "$backup_dir/wurzburg.sql" && printf '備份檔：%s\n' "$backup_dir/wurzburg.sql"
+)
+```
+
+HTTPS 部署的備份指令請保留正在使用的 HTTPS 覆寫檔（在 `exec` 前加上 `-f infra/docker-compose.https.yml`）。指令失敗或檔案為空時，不得將該檔當成備份。資料庫密碼只在容器內由既有環境變數傳給客戶端，不放在命令列參數；勿開啟 shell 追蹤或輸出容器環境變數。
+
+- SQL 檔包含登記、帳號及稽核等資料，應加密保存並限制存取。另記錄備份時間、資料庫名稱、應用程式資料庫帳號，以及使用的 Compose 設定與兩個映像（`app`、`db`）的版本或摘要。
+- 在獨立的機敏資料保管庫保存原 `WURZBURG_SECRET_KEY`，用備份識別碼對應，不將金鑰寫入 SQL 檔或與備份放在同一處。若需備份 `infra/.env` 或 TLS 私鑰，將它們視為機敏資料另行保管。不要為還原產生新金鑰：原金鑰遺失時，舊憑證無法解密，只能依園區程序重新設定。
+
+### 6.2 還原至獨立新環境
+
+1. 準備**另一台隔離主機或虛擬機上的全新 Docker Engine**。這份 Compose 設定固定指定容器、網路和 volume 名稱；在同一個 Engine 換目錄或換 Compose 專案名稱並不能隔離。演練環境須封鎖對正式外部服務的連線，僅允許受控的測試端點。將 `wurzburg-restore` Docker context 設為指向該 Engine，核對主機身分、容器與 volume 清單；若有既有 Würzburg 資源或無法確認目標，請停止，不要刪除或重用任何資源。
+   ```sh
+   docker --context wurzburg-restore info --format '{{.Name}}'
+   docker --context wurzburg-restore ps -a
+   docker --context wurzburg-restore volume ls
+   ```
+2. 在獨立環境的儲存庫副本準備 `infra/.env`：先使用備份時的 Compose 設定與映像，保留原資料庫名稱、應用程式資料庫帳號（資料庫物件可能引用該帳號）和**原加密金鑰**；全新 volume 使用新的資料庫連線及 root 密碼。保留還原資料中既有的系統管理員帳號，初始帳密欄位留白。確認目前 shell 沒有匯出會覆寫此設定的同名變數。若演練 HTTPS，先備妥獨立環境的 TLS 檔案，在下列函式尾端的 `"$@"` 前加入 `-f infra/docker-compose.https.yml`。
+   ```sh
+   restore_compose() {
+     docker --context wurzburg-restore compose --env-file infra/.env \
+       -f infra/docker-compose.yml "$@"
+   }
+   restore_compose up -d --wait db
+   ```
+3. 確認 `db` 健康且 `app` 尚未啟動。將 `dump_file` 指向已核對的本部署備份。以下步驟會確認目標資料庫沒有資料表、檢視表、預存程序或事件才匯入，不要用在正式環境或已初始化的 `app` 資料庫。
+   ```sh
+   dump_file=/path/to/verified-backup/wurzburg.sql
+   test -s "$dump_file" && restore_compose exec -T db sh -ec '
+     export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"
+     empty=$(mariadb --protocol=socket --user=root --batch --skip-column-names \
+       --database="$MARIADB_DATABASE" --execute="
+       SELECT NOT EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE())
+          AND NOT EXISTS (SELECT 1 FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE())
+          AND NOT EXISTS (SELECT 1 FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE());")
+     if [ "$empty" != 1 ]; then
+       printf "%s\n" "目標資料庫不是空的，停止匯入。" >&2
+       exit 1
+     fi
+     exec mariadb --protocol=socket --user=root --database="$MARIADB_DATABASE"
+   ' < "$dump_file"
+   ```
+4. 只有匯入成功才執行 `restore_compose up -d --wait`。匯入失敗可能留下部分資料；不要重跑匯入或啟動 `app`，請查明原因後另備全新隔離環境。驗證[就緒端點](#75-確認服務就緒)、既有系統管理員登入及抽樣的 IP 紀錄、登記與稽核紀錄；若需確認憑證可解密，僅對授權的隔離測試端點測試，不要連到正式系統。記錄備份時間、還原耗時及驗證結果，不記錄憑證或密碼。
+
+參考：[MariaDB `mariadb-dump` 官方文件](https://mariadb.com/kb/en/mariadb-dump/)。
 
 ---
 
 ## 7. 日常維運
 
-### 7.1 忘記系統管理員密碼（主機端重設）
+### 7.1 系統管理員帳號復原
 
-本系統不提供網頁版的「忘記密碼」功能。若所有系統管理員均忘記密碼，請由具有主機權限的管理者執行：
-
-```sh
-docker compose -f infra/docker-compose.yml exec app \
-  /app/wurzburg reset-password <系統管理員帳號> "<新密碼(至少12字元)>"
-```
+本系統不提供網頁版的「忘記密碼」功能。請事先依園區政策保管可用的備援系統管理員帳號。若已無法以任何系統管理員帳號登入，請交由有主機權限的維運人員依園區程序處理。目前主機端重設工具要求將新密碼作為程序參數，未提供不經命令列傳入密碼的介面，因此本手冊不列重設指令。修改 `WURZBURG_ADMIN_PASSWORD` 不會重設已有的帳號。
 
 ### 7.2 更新本地 OUI 廠商資料
 
-Würzburg 內建一份離線 IEEE OUI 快照且全程不連外網。如需更新廠商資料庫，請自 IEEE 官網下載最新 `oui.csv`（標準 MA-L / MA-M / MA-S CSV 格式），於「系統設定 → 本地 OUI 資料庫」上傳匯入，系統會自動重新計算既有 IP 紀錄的廠商名稱。
+新安裝會從執行檔載入 2026-12-12 的完整 IEEE MA-L 快照，共 40,677 個唯一 `/24` 前綴，不會連網更新。資料庫已有匯入紀錄時，升版也保留原字典，不會覆蓋管理員上傳的內容。
+
+既有園區要更新時，在可連外的工作站取得 [IEEE MA-L CSV](https://standards-oui.ieee.org/oui/oui.csv)，再到「系統設定 → 本地 OUI 資料庫」上傳。手動上傳也支援標準 MA-M／MA-S。檔案是**整份替換**而不是增量更新；請先保存原自訂檔。成功後系統會分批重算既有 IP 的廠商名稱。格式、雜湊及重複指派處理見 [OUI 快照維護](../src/backend/internal/oui/README.md)。
 
 ### 7.3 查看應用程式日誌
 
-系統所有結構化日誌皆輸出至標準輸出（stdout），不會包含密碼明文：
+應用程式將結構化日誌輸出至標準輸出（stdout）。分享紀錄前先確認沒有機敏資訊，不要附上 `infra/.env` 或容器環境變數：
 
 ```sh
-docker compose -f infra/docker-compose.yml logs -f --tail=200 app
+docker compose --env-file infra/.env -f infra/docker-compose.yml logs -f --tail=200 app
 ```
 
 ### 7.4 系統升級步驟
@@ -215,25 +238,47 @@ docker compose -f infra/docker-compose.yml logs -f --tail=200 app
 3. 從儲存庫根目錄下載並套用映像。保留既有資料 volume，應用程式啟動時會自動套用資料庫遷移。
    ```sh
    docker compose --env-file infra/.env -f infra/docker-compose.yml pull app
-   docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
+   docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --wait
    docker compose --env-file infra/.env -f infra/docker-compose.yml ps
    ```
-   啟用 HTTPS 的園區請沿用第 4 節的兩份 Compose 設定檔執行升級。
+   啟用 HTTPS 的園區請在 `pull`、`up` 與 `ps` 前加上 `-f infra/docker-compose.https.yml`，並從用戶端確認服務就緒。
+
+### 7.5 確認服務就緒
+
+| 端點 | 用途 | 預期結果 |
+| --- | --- | --- |
+| `GET /healthz` | 存活：只確認應用程式能回應 | `200`，`status: "ok"`；不查資料庫 |
+| `GET /api/v1/health` | 就緒：確認資料庫連線 | 正常時 `200`、`status: "ok"`、`database: "connected"`；資料庫斷線或未設定時 `503`、`status: "degraded"` |
+
+這兩個端點回應不應被快取（`Cache-Control: no-store`）。`app` 映像的健康檢查使用就緒端點；`db` 另檢查 MariaDB 連線和 InnoDB 初始化。啟用 HTTPS 時，Nginx 容器只從迴路介面探測存活，不驗憑證或資料庫；用戶端檢查見 [HTTPS 部署指南](../infra/HTTPS-README.md#3-從用戶端檢查-tls-與服務就緒)。就緒不代表能解密既有憑證，也不代表應用程式已成功連到交換器或驗證來源。
 
 ---
 
 ## 8. 驗證來源的注意事項
 
 - **Active Directory (AD)**：
-  - 必須使用 `ldaps://`（預設埠 636）或 `ldap://` 搭配 StartTLS。應用程式驗證主機名稱及憑證鏈；請將園區 CA 納入 app 容器信任庫。舊有明文 LDAP 設定須先改用加密連線。
-  - 升級舊版時可先用本機管理員登入，至「系統設定 → 驗證來源」儲存 LDAPS 網址或支援 StartTLS 的 LDAP 網址，再使用組織測試帳號驗證。既有查詢密碼留白即可沿用。
-  - 查詢帳號只需對搜尋 Base DN 有唯讀權限，並能讀取帳號、信箱、顯示名稱及 memberOf 屬性。限制群組時填寫完整 DN，採用目錄回傳的直接群組成員資格。留空則所有通過 AD 驗證的帳號皆可登入。
+  - 必須使用 `ldaps://`（預設埠 636）或 `ldap://` 搭配 StartTLS。應用程式驗證主機名稱及憑證鏈；由園區內部 CA 簽發時，請依下方步驟附加信任。舊有明文 LDAP 設定須先改用加密連線。
+  - 升級舊版時可先用系統管理員帳號登入，至「系統設定 → 驗證來源」儲存 LDAPS 網址或支援 StartTLS 的 LDAP 網址，再使用組織測試帳號驗證。既有查詢密碼留白即可沿用。
+  - 查詢帳號只需對搜尋 Base DN 有唯讀權限，並能讀取帳號、信箱、顯示名稱及 `memberOf` 屬性。限制群組時填寫完整 DN，採用 AD 回傳的直接群組成員資格。留空則所有通過 AD 驗證的帳號皆可登入。
 - **RADIUS**：
   - 僅支援 **PAP** 驗證機制（因需於系統端取得使用者輸入的密碼向伺服器驗證）。
   - 請務必在 RADIUS 伺服器端將 Würzburg 主機／容器所屬的對外來源 IP 列入允許的 NAS Client 清單，並確認 Shared Secret 一致。
   - RADIUS 成功驗證後僅建立帳號，不具備信箱資訊，一般使用者登記時須自行填寫擁有者信箱。
 - **上線後更改驗證來源之後果**：
-  - 由於擁有者權限嚴格綁定帳號，一旦在系統正式運作後切換驗證來源（例如從 AD 切換成 RADIUS，或更換目錄網域），原有驗證來源的使用者帳號將無法再登入，其名下登記需由系統管理員於系統中「改派」給新帳號。
+  - 由於擁有者權限嚴格綁定帳號，一旦在系統正式運作後切換驗證來源（例如從 AD 切換成 RADIUS，或更換 AD 網域），原有驗證來源的一般使用者帳號將無法再登入，其名下登記需由系統管理員改派給新帳號。
+
+### 園區 CA 掛載與更新
+
+`WURZBURG_EXTRA_CA_FILE` 會把指定 PEM 檔內的 CA 憑證附加到應用程式使用的系統根憑證信任庫，不是用戶端信任 Würzburg 網站的設定，也不是 Nginx 的伺服器憑證或私鑰。
+
+1. 從園區 PKI 管道取得並核對 CA 憑證，放在主機的 `infra/certs/campus-ca.crt`，檔案只含 PEM 憑證，不含私鑰。檔案須讓 `app` 的 UID `10001` 可讀。
+2. 在 `infra/docker-compose.yml` 的 `app` 啟用已註解的唯讀 bind mount：主機來源 `./certs/campus-ca.crt`（相對於 `infra/`），容器目標 `/etc/wurzburg/certs/campus-ca.crt`。保留 `create_host_path: false`，避免來源不存在時建立同名目錄。RHEL 9 等啟用 SELinux 的主機，可在此掛載的 `bind` 下保留 `selinux: Z`（搭配 `read_only: true` 等同 `:ro,Z`）；只對專用檔案重新標記，不要拿系統共用信任庫做此掛載。
+3. 在 `infra/.env` 設定 `WURZBURG_EXTRA_CA_FILE=/etc/wurzburg/certs/campus-ca.crt`，填的是**容器內**路徑。檔案不可讀或沒有有效的 PEM 憑證時，`app` 會拒絕啟動。未使用額外 CA 時，可留空並維持掛載註解。
+4. 既有部署首次掛載或更新 CA 時，先保存已核對的舊版 CA；安排維護時段重建 `app`，以重新掛載並載入信任庫（包括主機以新檔替換舊檔的情況）。此操作可能短暫中斷服務。從儲存庫根目錄執行；啟用 HTTPS 時，在 `up` 前加上 `-f infra/docker-compose.https.yml`：
+   ```sh
+   docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --no-deps --force-recreate --wait app
+   ```
+   確認[服務就緒](#75-確認服務就緒)後，再以授權的測試帳號驗證 LDAPS／StartTLS；網址的主機名稱要符合伺服器憑證。就緒端點不能替代這項檢查。
 
 ---
 

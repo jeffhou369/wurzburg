@@ -4,6 +4,13 @@ Jeff 已在測試環境確認兩個目標平台可取得資料。本目錄標為
 
 本目錄存放依據原廠規格與公開 MIB 定義整理之 Cisco IOS-XE 與 NX-OS 回應範例資料，作為自動化測試與 SNMP 模擬器之回放資料。
 
+**欄位與平台參考來源：**
+
+- [RFC 1213：MIB-II](https://www.rfc-editor.org/rfc/rfc1213) 定義 `ipNetToMediaTable` 與 `ipAddrTable`；[RFC 2863：Interfaces Group MIB](https://www.rfc-editor.org/rfc/rfc2863) 定義 `ifName` 等介面資訊；[RFC 4293：IP MIB](https://www.rfc-editor.org/rfc/rfc4293) 描述較新的位址與前綴表。
+- IOS-XE：[Catalyst 9300 網路管理指南](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/software/release/26-x/configuration_guide/nmgmt/b_26x_nmgmt_9300_cg.html)、[IP 位址服務指南](https://www.cisco.com/c/en/us/td/docs/switches/lan/catalyst9300/software/release/26-x/configuration_guide/ip/b_26x_ip_9300_cg.html)。NX-OS：[Nexus 9000 系統管理指南](https://www.cisco.com/c/en/us/td/docs/switches/datacenter/nexus9000/sw/106x/config-guides/sys-mgmt/cisco-nexus-9000-series-nx-os-system-management-configuration-guide-release-106x.html)。請按實際韌體選相應版本。
+
+這些文件供核對 MIB 欄位與平台設定；範例中的 IP、MAC 及介面索引屬合成資料，並非從上述版本的實體交換器擷取。
+
 ## 1. 檔案清單
 
 | 目錄 / 檔案 | 平台 | 涵蓋情境 | 狀態 |

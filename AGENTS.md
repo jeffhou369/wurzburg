@@ -55,7 +55,7 @@ docker compose --env-file infra/.env -f infra/docker-compose.yml pull
 docker compose --env-file infra/.env -f infra/docker-compose.yml up -d
 ```
 
-正式部署預設使用 `logicalis.azurecr.io/wurzburg/web:v0.1.0`；`WURZBURG_IMAGE` 可覆寫完整映像名稱。開發者仍可在乾淨的原始碼目錄執行 `docker build -t wurzburg:dev .`，再以 `WURZBURG_IMAGE=wurzburg:dev docker compose --env-file infra/.env -f infra/docker-compose.yml up -d` 啟動本機映像。
+本硬化分支的 Compose 預設為 `logicalis.azurecr.io/wurzburg/web:v0.2.0`，不代表已發布；範圍與工程、現場驗收分別見 `docs/plan/prod-readiness.md` 與 `docs/task/prod-ready/`。部署時先確認目標映像確實可取得；`WURZBURG_IMAGE` 可覆寫完整映像名稱。開發者仍可在乾淨的原始碼目錄執行 `docker build -t wurzburg:dev .`，再以 `WURZBURG_IMAGE=wurzburg:dev docker compose --env-file infra/.env -f infra/docker-compose.yml up -d` 啟動本機映像。
 
 **CI（`.github/workflows/code-quality.yml`）：** 對 `main` 的 PR 與推送會執行下列檢查，`Code Quality gate` 只有在全部通過（或因子系統不存在而略過）時才會通過：
 

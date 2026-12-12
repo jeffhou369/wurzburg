@@ -3,7 +3,9 @@
  * 沿用 auth.i18n.ts 的 `as const` 寫法；需要帶入變數的字串以函式表示。
  */
 export const CONFLICTS_TEXT = {
+  listLabel: '衝突清單',
   pages: '衝突清單分頁',
+  openDetail: (ipAddress: string) => `查看 ${ipAddress} 的衝突詳情`,
   previous: '上一頁',
   next: '下一頁',
   firstSeen: '首次見到',
@@ -24,17 +26,27 @@ export const CONFLICTS_TEXT = {
   },
   status: {
     open: '未處理',
-    inProgress: '處理中',
+    in_progress: '處理中',
     resolved: '已解消',
+  },
+  resolution: {
+    adopt_new_keep_reg: '改採信新的 MAC，未釋放登記',
+    adopt_new_release_reg: '改採信新的 MAC，並釋放登記',
+    keep_adopted: '維持原本的採信 MAC',
+    auto_vanished: 'MAC 不一致已消失，系統自動解消',
   },
   unregistered: '未登記',
   sheet: {
-    title: (ipAddress: string) => `衝突裁決：${ipAddress}`,
-    fallbackTitle: '衝突詳細資料',
-    adoptedMac: '採信 MAC：',
-    owner: '擁有者：',
-    ownerCoexist: '未登記（並存衝突）',
+    title: '衝突詳細資料',
+    firstDetected: '首次發現',
+    resolution: '裁決方式',
+    note: '處置說明',
+    resolvedBy: '處理帳號',
+    resolvedAt: '解消時間',
+    system: '系統',
+    noValue: '—',
     sources: '觀測來源明細',
+    noSources: '沒有觀測來源。',
   },
   resolve: {
     title: '裁決處置',

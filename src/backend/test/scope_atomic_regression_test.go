@@ -940,6 +940,7 @@ func TestScopeLockSnapshotAndLogTx(t *testing.T) {
 			t.Error("交易已結束時 LogTx 應回傳錯誤")
 		}
 	})
+	RunCard04ConflictRegressions(t, b)
 }
 
 // ---------------------------------------------------------------------------

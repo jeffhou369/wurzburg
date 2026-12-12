@@ -9,12 +9,14 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
+	"github.com/jeffhou369/wurzburg/backend/internal/collector"
 	"github.com/jeffhou369/wurzburg/backend/internal/crypto"
 	"github.com/jeffhou369/wurzburg/backend/internal/interfaces"
 )
@@ -146,15 +148,27 @@ func (h *Handler) querySwitches(ctx context.Context, filterID int64) ([]switchRe
 	var result []switchResp
 	for rows.Next() {
 		var s switchResp
-		var v3PassEnc string
-		if err := rows.Scan(&s.ID, &s.Name, &s.MgmtIP, &s.Platform, &s.SNMPVersion, &s.SNMPPort, &s.TimeoutMs, &s.Enabled, &s.RoleLabel, &s.Notes, &s.V3Username, &s.V3AuthProtocol, &s.V3PrivProtocol, &v3PassEnc); err != nil {
-			continue
+		var v3Username, v3AuthProtocol, v3PrivProtocol, v3PassEnc string
+		if err := rows.Scan(&s.ID, &s.Name, &s.MgmtIP, &s.Platform, &s.SNMPVersion, &s.SNMPPort, &s.TimeoutMs, &s.Enabled, &s.RoleLabel, &s.Notes, &v3Username, &v3AuthProtocol, &v3PrivProtocol, &v3PassEnc); err != nil {
+			return nil, err
 		}
-		s.HasV3Creds = v3PassEnc != ""
-		vrfs, _ := h.queryVRFs(ctx, s.ID)
+		vrfs, err := h.queryVRFs(ctx, s.ID)
+		if err != nil {
+			return nil, err
+		}
 		s.VRFConfigs = vrfs
 		s.HasV3Warning = len(vrfs) <= 1
+		s.HasV3Creds = v3PassEnc != ""
+		if s.SNMPVersion == "v3" {
+			s.V3Username = v3Username
+			// 無法辨識的舊協定只從回應省略該欄位，不改寫資料庫。
+			s.V3AuthProtocol, _ = normalizeV3AuthProtocol(v3AuthProtocol)
+			s.V3PrivProtocol, _ = normalizeV3PrivProtocol(v3PrivProtocol)
+		}
 		result = append(result, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	if result == nil {
 		result = []switchResp{}
@@ -211,30 +225,90 @@ type switchPayload struct {
 	Enabled        *bool  `json:"enabled"`
 	RoleLabel      string `json:"role_label"`
 	Notes          string `json:"notes"`
-	SNMPCommunity  string `json:"snmp_community"`
-	Community      string `json:"community"`
-	V3Username     string `json:"v3_username"`
-	V3User         string `json:"v3_user"`
-	V3AuthProtocol string `json:"v3_auth_protocol"`
-	V3AuthProto    string `json:"v3_auth_proto"`
+	SNMPCommunity  string `json:"-"`
+	V3Username     string `json:"-"`
+	V3AuthProtocol string `json:"-"`
 	V3AuthPass     string `json:"v3_auth_pass"`
-	V3PrivProtocol string `json:"v3_priv_protocol"`
-	V3PrivProto    string `json:"v3_priv_proto"`
+	V3PrivProtocol string `json:"-"`
 	V3PrivPass     string `json:"v3_priv_pass"`
 }
 
-func validateSwitchPayload(p *switchPayload, isCreate bool) error {
-	if p.SNMPCommunity == "" && p.Community != "" {
-		p.SNMPCommunity = p.Community
+// switchInput 對有舊別名的欄位另記是否有提供，避免更新時誤用資料庫既有值或把明確的空字串視為省略。
+type switchInput struct {
+	*switchPayload
+	SNMPCommunity  *string         `json:"snmp_community"`
+	Community      *string         `json:"community"`
+	V3Username     *string         `json:"v3_username"`
+	V3User         *string         `json:"v3_user"`
+	V3AuthProtocol json.RawMessage `json:"v3_auth_protocol"`
+	V3AuthProto    json.RawMessage `json:"v3_auth_proto"`
+	V3PrivProtocol json.RawMessage `json:"v3_priv_protocol"`
+	V3PrivProto    json.RawMessage `json:"v3_priv_proto"`
+}
+
+func firstProvided(primary, alias *string) *string {
+	if primary != nil {
+		return primary
 	}
-	if p.V3Username == "" && p.V3User != "" {
-		p.V3Username = p.V3User
+	return alias
+}
+
+func normalizeV3AuthProtocol(raw string) (string, error) {
+	protocol := strings.ToUpper(raw)
+	switch protocol {
+	case "SHA", "SHA256", "MD5":
+		return protocol, nil
+	default:
+		return "", errors.New("SNMPv3 驗證協定僅支援 SHA、SHA256 或 MD5")
 	}
-	if p.V3AuthProtocol == "" && p.V3AuthProto != "" {
-		p.V3AuthProtocol = p.V3AuthProto
+}
+
+func normalizeV3PrivProtocol(raw string) (string, error) {
+	protocol := strings.ToUpper(raw)
+	switch protocol {
+	case "AES", "AES128", "DES":
+		return protocol, nil
+	default:
+		return "", errors.New("SNMPv3 加密協定僅支援 AES、AES128 或 DES")
 	}
-	if p.V3PrivProtocol == "" && p.V3PrivProto != "" {
-		p.V3PrivProtocol = p.V3PrivProto
+}
+
+func mergeV3Protocol(stored *string, primary, alias json.RawMessage, active bool, normalize func(string) (string, error)) error {
+	if primary == nil && alias == nil {
+		// 未提供協定時，沿用原值；只正規化使用中的已知協定。
+		if active && *stored != "" {
+			if protocol, err := normalize(*stored); err == nil {
+				*stored = protocol
+			}
+		}
+		return nil
+	}
+
+	// 正式欄位優先，但所有明示的值（包括舊別名）都必須合法。
+	for _, raw := range []json.RawMessage{alias, primary} {
+		if raw == nil {
+			continue
+		}
+		var value string
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return errors.New("SNMPv3 協定必須為字串")
+		}
+		protocol, err := normalize(value)
+		if err != nil {
+			return err
+		}
+		*stored = protocol
+	}
+	return nil
+}
+
+func validateSwitchPayload(in switchInput, isCreate bool) error {
+	p := in.switchPayload
+	if community := firstProvided(in.SNMPCommunity, in.Community); community != nil {
+		p.SNMPCommunity = *community
+	}
+	if username := firstProvided(in.V3Username, in.V3User); username != nil {
+		p.V3Username = *username
 	}
 	if p.Name == "" {
 		return errors.New("交換器名稱不可為空")
@@ -260,6 +334,13 @@ func validateSwitchPayload(p *switchPayload, isCreate bool) error {
 	if p.TimeoutMs < 500 || p.TimeoutMs > 60000 {
 		return errors.New("逾時時間必須介於 500 到 60000 毫秒")
 	}
+	isV3 := p.SNMPVersion == "v3"
+	if err := mergeV3Protocol(&p.V3AuthProtocol, in.V3AuthProtocol, in.V3AuthProto, isV3, normalizeV3AuthProtocol); err != nil {
+		return err
+	}
+	if err := mergeV3Protocol(&p.V3PrivProtocol, in.V3PrivProtocol, in.V3PrivProto, isV3, normalizeV3PrivProtocol); err != nil {
+		return err
+	}
 	if isCreate {
 		if p.SNMPVersion == "v2c" && p.SNMPCommunity == "" {
 			return errors.New("使用 SNMPv2c 時必須提供 Community")
@@ -283,11 +364,12 @@ func (h *Handler) encryptSecret(plain string) (string, error) {
 
 func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var p switchPayload
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	in := switchInput{switchPayload: &p}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		auth.WriteError(w, http.StatusBadRequest, "bad_request", "無效的請求格式")
 		return
 	}
-	if err := validateSwitchPayload(&p, true); err != nil {
+	if err := validateSwitchPayload(in, true); err != nil {
 		auth.WriteError(w, http.StatusUnprocessableEntity, "validation_error", err.Error())
 		return
 	}
@@ -365,12 +447,14 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("新增交換器 %s (%s)", p.Name, p.MgmtIP), map[string]any{"platform": p.Platform, "snmp_version": p.SNMPVersion})
 	}
 
-	items, _ := h.querySwitches(r.Context(), swID)
+	items, err := h.querySwitches(r.Context(), swID)
+	if err != nil || len(items) == 0 {
+		auth.WriteError(w, http.StatusInternalServerError, "db_error", "查詢已建立的交換器失敗")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusCreated)
-	if len(items) > 0 {
-		_ = json.NewEncoder(w).Encode(items[0])
-	}
+	_ = json.NewEncoder(w).Encode(items[0])
 }
 
 func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
@@ -386,13 +470,17 @@ func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input, err := h.buildVRFReadInput(r.Context(), swID, vrfID)
-	if err != nil {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器或 VRF 設定")
-		return
+	input, collectErr := h.buildVRFReadInput(r.Context(), swID, vrfID)
+	var out *interfaces.PollOutput
+	if collectErr == nil {
+		out, collectErr = h.collector.Collect(r.Context(), input)
+	} else {
+		var ce *interfaces.CollectError
+		if !errors.As(collectErr, &ce) {
+			auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器或 VRF 設定")
+			return
+		}
 	}
-
-	out, collectErr := h.collector.Collect(r.Context(), input)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if collectErr != nil {
 		errClass := "unknown"
@@ -419,7 +507,7 @@ func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) buildVRFReadInput(ctx context.Context, swID, vrfID int64) (interfaces.VRFReadInput, error) {
 	var in interfaces.VRFReadInput
-	var commEnc, authPassEnc, privPassEnc string
+	var creds collector.EncryptedCredentials
 	err := h.db.QueryRowContext(
 		ctx,
 		`SELECT s.id, v.id, s.mgmt_ip, s.platform, s.snmp_version, s.snmp_port, s.timeout_ms,
@@ -432,23 +520,11 @@ func (h *Handler) buildVRFReadInput(ctx context.Context, swID, vrfID int64) (int
 		swID, vrfID,
 	).Scan(
 		&in.SwitchID, &in.VRFConfigID, &in.MgmtIP, &in.Platform, &in.SNMPVersion, &in.SNMPPort, &in.TimeoutMs,
-		&in.VRFName, &in.SNMPContext, &commEnc,
-		&in.V3Username, &in.V3AuthProto, &authPassEnc, &in.V3PrivProto, &privPassEnc,
+		&in.VRFName, &in.SNMPContext, &creds.Community,
+		&in.V3Username, &in.V3AuthProto, &creds.AuthPass, &in.V3PrivProto, &creds.PrivPass,
 	)
 	if err != nil {
 		return in, err
 	}
-
-	if h.cipher != nil {
-		if commEnc != "" {
-			in.SNMPCommunity, _ = h.cipher.Decrypt(commEnc)
-		}
-		if authPassEnc != "" {
-			in.V3AuthPass, _ = h.cipher.Decrypt(authPassEnc)
-		}
-		if privPassEnc != "" {
-			in.V3PrivPass, _ = h.cipher.Decrypt(privPassEnc)
-		}
-	}
-	return in, nil
+	return creds.Resolve(h.cipher, in)
 }

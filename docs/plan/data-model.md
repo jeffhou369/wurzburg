@@ -6,8 +6,10 @@
 
 | 資料表 | 用途 | 關鍵限制條件與規則 |
 | --- | --- | --- |
+| `schema_initial_check` | 初始遷移檢查 | 第一個 Goose 遷移建立的基礎表，不儲存業務狀態 |
+| `poll_config_guard` | 序列化輪詢與設定切換 | 只有 `id=1` 的鎖定列；設定變更與輪詢提交以交易保護相同來源的狀態 |
 | `switches` | ARP 來源交換器端點設定 | `mgmt_ip` 唯一；平台限 `ios-xe` / `nx-os` |
-| `vrf_read_configs` | 交換器底下之 VRF 讀取設定 | `(switch_id, vrf_name)` 唯一；每台至少有一筆預設 `default`；`config_revision` 隨讀取設定變更遞增，較舊的輪詢結果捨棄 |
+| `vrf_read_configs` | 交換器底下之 VRF 讀取設定 | `(switch_id, vrf_name)` 唯一；每台至少有一筆預設 `default`；`config_revision` 隨讀取設定變更遞增，較舊的輪詢結果捨棄；可空的 `poll_attempt_owner`（`BINARY(16)`）僅在 `running` 狀態用於辨識內部輪次，與 `last_poll_at` 無關 |
 | `poll_runs` | 單次輪詢讀取執行紀錄 | 記錄起訖時間（UTC）、重試與錯誤類別 |
 | `subnets` | IPv4 網段 | `cidr` 唯一；單一狀態 `pending`（待檢視）／`managed`（納管）／`unmanaged`（不納管）；`CHECK` 限制 `unmanaged` 必帶原因 |
 | `subnet_gateways` | 閘道位址（交換器 L3 介面 IP） | `(subnet_id, ip_address, vrf_config_id)` 唯一，同一位址可以有多個讀取來源；不建立 IP 紀錄 |

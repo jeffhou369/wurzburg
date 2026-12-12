@@ -1,19 +1,36 @@
 import { CampusTime } from '../../core/campus-time.service';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { CampusStateService } from '../../core/campus-state.service';
+import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
-import { DialogRef } from '@angular/cdk/dialog';
+import { Dialog, DialogRef } from '@angular/cdk/dialog';
 import { LucideCheck, LucideX, LucideWand2, LucidePlay, LucideRefreshCw } from '@lucide/angular';
-import { EMPTY, Observable, catchError, expand, last, of, switchMap, tap, timer } from 'rxjs';
+import {
+  EMPTY,
+  Observable,
+  Subject,
+  Subscription,
+  catchError,
+  expand,
+  last,
+  of,
+  switchMap,
+  takeUntil,
+  tap,
+  timer,
+} from 'rxjs';
 import { ToastService } from '../../shared/components/toast.service';
+import { ConfirmDialogComponent } from '../../shared/components/confirm-dialog.component';
 import { SETUP_WIZARD_TEXT } from './setup-wizard.i18n';
 import type { components } from '../../core/api.types';
 import { isValidPublicBaseUrl } from './public-base-url';
 
 type Subnet = components['schemas']['Subnet'];
 type SwitchResponse = components['schemas']['Switch'];
+type SwitchCreateRequest = components['schemas']['SwitchCreateRequest'];
 type TestReadResult = components['schemas']['TestReadResult'];
 type SyncStatus = components['schemas']['SyncStatus'];
+type DeletePreviewResponse = components['schemas']['DeletePreviewResponse'];
 
 interface AuthFormData {
   active_source: 'ad' | 'radius';
@@ -36,18 +53,20 @@ interface MailFormData {
   admin_recipients?: string[];
 }
 
-interface SwitchFormData {
-  name?: string;
-  mgmt_ip?: string;
-  platform?: string;
-  snmp_version?: string;
-  community?: string;
-  v3_user?: string;
-  v3_auth_proto?: string;
-  v3_auth_pass?: string;
-  v3_priv_proto?: string;
-  v3_priv_pass?: string;
-}
+type SwitchWizardPayload = Pick<
+  SwitchCreateRequest,
+  | 'name'
+  | 'mgmt_ip'
+  | 'platform'
+  | 'snmp_version'
+  | 'snmp_community'
+  | 'v3_username'
+  | 'v3_auth_protocol'
+  | 'v3_auth_pass'
+  | 'v3_priv_protocol'
+  | 'v3_priv_pass'
+>;
+type SwitchFormData = Required<SwitchWizardPayload>;
 
 @Component({
   selector: 'app-setup-wizard-dialog',
@@ -251,12 +270,14 @@ interface SwitchFormData {
                   <input
                     type="text"
                     class="form-input"
+                    [attr.aria-label]="text.step2.testUsername"
                     [placeholder]="text.step2.testUsername"
                     [(ngModel)]="authTestUser"
                   />
                   <input
                     type="password"
                     class="form-input"
+                    [attr.aria-label]="text.step2.testPassword"
                     [placeholder]="text.step2.testPassword"
                     [(ngModel)]="authTestPass"
                   />
@@ -441,7 +462,7 @@ interface SwitchFormData {
                         id="wzCommunity"
                         type="password"
                         class="form-input"
-                        [(ngModel)]="switchForm.community"
+                        [(ngModel)]="switchForm.snmp_community"
                         [placeholder]="text.step4.communityPlaceholder"
                       />
                     </div>
@@ -452,7 +473,7 @@ interface SwitchFormData {
                         id="wzV3User"
                         type="text"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_user"
+                        [(ngModel)]="switchForm.v3_username"
                       />
                     </div>
                   }
@@ -465,11 +486,11 @@ interface SwitchFormData {
                       <select
                         id="wzAuthProto"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_auth_proto"
+                        [(ngModel)]="switchForm.v3_auth_protocol"
                       >
-                        <option value="sha">SHA</option>
-                        <option value="sha256">SHA-256</option>
-                        <option value="md5">MD5</option>
+                        <option value="SHA">SHA</option>
+                        <option value="SHA256">SHA-256</option>
+                        <option value="MD5">MD5</option>
                       </select>
                     </div>
                     <div class="field-group">
@@ -486,10 +507,11 @@ interface SwitchFormData {
                       <select
                         id="wzPrivProto"
                         class="form-input"
-                        [(ngModel)]="switchForm.v3_priv_proto"
+                        [(ngModel)]="switchForm.v3_priv_protocol"
                       >
-                        <option value="aes">AES-128</option>
-                        <option value="des">DES</option>
+                        <option value="AES">AES</option>
+                        <option value="AES128">AES-128</option>
+                        <option value="DES">DES</option>
                       </select>
                     </div>
                     <div class="field-group">
@@ -558,25 +580,74 @@ interface SwitchFormData {
                   <div class="subnets-list">
                     @for (sub of subnets(); track sub.id) {
                       <div class="subnet-row card">
-                        <div class="subnet-info">
-                          <span class="font-mono subnet-cidr">{{ sub.cidr }}</span>
-                          <span class="muted-text font-mono">{{
-                            text.step5.subnetCounts(sub.ip_count, sub.online_count)
-                          }}</span>
+                        <div class="subnet-row-main">
+                          <div class="subnet-info">
+                            <span class="font-mono subnet-cidr">{{ sub.cidr }}</span>
+                            <span class="muted-text font-mono">{{
+                              text.step5.subnetCounts(sub.ip_count, sub.online_count)
+                            }}</span>
+                            @if (sub.state === 'unmanaged' && sub.exclude_reason) {
+                              <span class="muted-text">
+                                · {{ text.step5.reasons[sub.exclude_reason]
+                                }}{{ sub.exclude_comment ? '（' + sub.exclude_comment + '）' : '' }}
+                              </span>
+                            }
+                          </div>
+                          <div class="subnet-controls">
+                            <select
+                              class="form-input form-input-sm"
+                              [attr.aria-label]="text.step5.stateSelectAria(sub.cidr)"
+                              [disabled]="updatingSubnetId() === sub.id"
+                              [ngModel]="unmanagingSubnetId() === sub.id ? 'unmanaged' : sub.state"
+                              (ngModelChange)="onSubnetStateSelect(sub, $event)"
+                            >
+                              @if (sub.state === 'pending') {
+                                <option value="pending" disabled>
+                                  {{ text.step5.stateOptions.pending }}
+                                </option>
+                              }
+                              <option value="managed">{{ text.step5.stateOptions.managed }}</option>
+                              <option value="unmanaged">
+                                {{ text.step5.stateOptions.unmanaged }}
+                              </option>
+                            </select>
+                          </div>
                         </div>
-                        <div class="subnet-controls">
-                          <select
-                            class="form-input form-input-sm"
-                            [ngModel]="sub.state"
-                            (ngModelChange)="changeSubnetState(sub.id, $event)"
-                          >
-                            <option value="pending">{{ text.step5.stateOptions.pending }}</option>
-                            <option value="managed">{{ text.step5.stateOptions.managed }}</option>
-                            <option value="unmanaged">
-                              {{ text.step5.stateOptions.unmanaged }}
-                            </option>
-                          </select>
-                        </div>
+                        @if (unmanagingSubnetId() === sub.id) {
+                          <div class="unmanage-panel">
+                            <select
+                              class="form-input form-input-sm unmanage-reason"
+                              [attr.aria-label]="text.step5.unmanageReasonLabel"
+                              [(ngModel)]="unmanageForm.reason"
+                            >
+                              <option value="dhcp">{{ text.step5.reasons.dhcp }}</option>
+                              <option value="wireless">{{ text.step5.reasons.wireless }}</option>
+                              <option value="other">{{ text.step5.reasons.other }}</option>
+                            </select>
+                            <input
+                              type="text"
+                              class="form-input form-input-sm unmanage-comment"
+                              [attr.aria-label]="text.step5.unmanageCommentLabel"
+                              [placeholder]="text.step5.unmanageCommentPlaceholder"
+                              [(ngModel)]="unmanageForm.comment"
+                            />
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm"
+                              (click)="cancelUnmanage()"
+                            >
+                              {{ text.step5.unmanageCancelButton }}
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-danger-soft btn-sm"
+                              [disabled]="updatingSubnetId() === sub.id"
+                              (click)="confirmUnmanage(sub)"
+                            >
+                              {{ text.step5.unmanageConfirmButton }}
+                            </button>
+                          </div>
+                        }
                       </div>
                     }
                   </div>
@@ -615,7 +686,7 @@ interface SwitchFormData {
             <button
               type="button"
               class="btn btn-primary"
-              [disabled]="savingStep()"
+              [disabled]="savingStep() || syncing() || updatingSubnetId() !== null"
               (click)="finishWizard()"
             >
               {{ text.footer.finish }}
@@ -821,9 +892,30 @@ interface SwitchFormData {
       }
       .subnet-row {
         display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px 16px;
+      }
+      .subnet-row-main {
+        display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 12px 16px;
+        gap: 12px;
+      }
+      .unmanage-panel {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        padding-top: 10px;
+        border-top: 1px solid var(--color-border-subtle);
+      }
+      .unmanage-reason {
+        width: auto;
+      }
+      .unmanage-comment {
+        flex: 1;
+        min-width: 160px;
       }
       .subnet-cidr {
         font-weight: 600;
@@ -848,11 +940,15 @@ interface SwitchFormData {
     `,
   ],
 })
-export class SetupWizardDialogComponent implements OnInit {
+export class SetupWizardDialogComponent implements OnInit, OnDestroy {
   private readonly campusTime = inject(CampusTime);
+  private readonly campusState = inject(CampusStateService);
   private readonly http = inject(HttpClient);
+  private readonly dialog = inject(Dialog);
   private readonly dialogRef = inject(DialogRef);
   private readonly toast = inject(ToastService);
+  private readonly destroy$ = new Subject<void>();
+  private syncSub?: Subscription;
 
   protected readonly text = SETUP_WIZARD_TEXT;
   readonly steps = SETUP_WIZARD_TEXT.steps;
@@ -902,11 +998,11 @@ export class SetupWizardDialogComponent implements OnInit {
     mgmt_ip: '',
     platform: 'ios-xe',
     snmp_version: 'v2c',
-    community: 'public',
-    v3_user: '',
-    v3_auth_proto: 'sha',
+    snmp_community: 'public',
+    v3_username: '',
+    v3_auth_protocol: 'SHA',
     v3_auth_pass: '',
-    v3_priv_proto: 'aes',
+    v3_priv_protocol: 'AES',
     v3_priv_pass: '',
   };
   protected readonly switchCreatedId = signal<number | null>(null);
@@ -916,6 +1012,12 @@ export class SetupWizardDialogComponent implements OnInit {
   // Step 5
   protected readonly subnets = signal<Subnet[]>([]);
   protected readonly syncing = signal(false);
+  protected readonly updatingSubnetId = signal<number | null>(null);
+  protected readonly unmanagingSubnetId = signal<number | null>(null);
+  protected unmanageForm: { reason: 'dhcp' | 'wireless' | 'other'; comment: string } = {
+    reason: 'dhcp',
+    comment: '',
+  };
 
   ngOnInit(): void {
     // 讀取精靈當前進度與園區設定
@@ -943,6 +1045,12 @@ export class SetupWizardDialogComponent implements OnInit {
     });
   }
 
+  ngOnDestroy(): void {
+    this.syncSub?.unsubscribe();
+    this.destroy$.next();
+    this.destroy$.complete();
+  }
+
   saveAndContinue(): void {
     this.savingStep.set(true);
     const step = this.currentStep();
@@ -967,6 +1075,7 @@ export class SetupWizardDialogComponent implements OnInit {
         .subscribe({
           next: () => {
             this.campusTime.zone.set(this.campusForm.timezone);
+            this.campusState.setCampusName(this.campusForm.campus_name);
             this.advanceStep(2);
           },
           error: (err) => {
@@ -1038,15 +1147,35 @@ export class SetupWizardDialogComponent implements OnInit {
     });
   }
 
+  private buildSwitchPayload(): SwitchWizardPayload {
+    const form = this.switchForm;
+    const payload: SwitchWizardPayload = {
+      name: form.name,
+      mgmt_ip: form.mgmt_ip,
+      platform: form.platform,
+      snmp_version: form.snmp_version,
+    };
+    // 只送目前版本的欄位；Secret 留白時不覆寫既有值。
+    if (form.snmp_version === 'v2c') {
+      if (form.snmp_community) payload.snmp_community = form.snmp_community;
+    } else {
+      payload.v3_username = form.v3_username;
+      payload.v3_auth_protocol = form.v3_auth_protocol;
+      payload.v3_priv_protocol = form.v3_priv_protocol;
+      if (form.v3_auth_pass) payload.v3_auth_pass = form.v3_auth_pass;
+      if (form.v3_priv_pass) payload.v3_priv_pass = form.v3_priv_pass;
+    }
+    return payload;
+  }
+
   /** 新增交換器；已在本步驟新增過（先按了測試讀取）則改為更新，避免重複建立。回傳交換器資料。 */
   private saveSwitch(): Observable<SwitchResponse> {
     const headers = { 'X-Requested-With': 'XMLHttpRequest' };
     const existingId = this.switchCreatedId();
+    const payload = this.buildSwitchPayload();
     const request = existingId
-      ? this.http.put<SwitchResponse>(`/api/v1/switches/${existingId}`, this.switchForm, {
-          headers,
-        })
-      : this.http.post<SwitchResponse>('/api/v1/switches', this.switchForm, { headers });
+      ? this.http.put<SwitchResponse>(`/api/v1/switches/${existingId}`, payload, { headers })
+      : this.http.post<SwitchResponse>('/api/v1/switches', payload, { headers });
     return request.pipe(tap((sw) => this.switchCreatedId.set(sw.id)));
   }
 
@@ -1176,13 +1305,15 @@ export class SetupWizardDialogComponent implements OnInit {
   }
 
   triggerSyncAndReloadSubnets(): void {
+    this.syncSub?.unsubscribe();
     this.syncing.set(true);
-    this.http
+    this.syncSub = this.http
       .post('/api/v1/sync/trigger', {}, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
       .pipe(
         // 已有同步在執行（409）也一樣等它結束
         catchError(() => of(null)),
         switchMap(() => this.waitForSyncToFinish()),
+        takeUntil(this.destroy$),
       )
       .subscribe({
         next: () => this.loadSubnets(),
@@ -1205,34 +1336,141 @@ export class SetupWizardDialogComponent implements OnInit {
   }
 
   loadSubnets(): void {
-    this.http.get<{ items: Subnet[] }>('/api/v1/subnets').subscribe({
-      next: (res) => {
-        this.subnets.set(res.items ?? []);
-        this.syncing.set(false);
-      },
-      error: () => this.syncing.set(false),
-    });
+    this.http
+      .get<{ items: Subnet[] }>('/api/v1/subnets')
+      .pipe(takeUntil(this.destroy$))
+      .subscribe({
+        next: (res) => {
+          this.subnets.set(res.items ?? []);
+          this.syncing.set(false);
+        },
+        error: () => this.syncing.set(false),
+      });
   }
 
-  changeSubnetState(id: number, newState: 'managed' | 'unmanaged' | 'pending'): void {
+  onSubnetStateSelect(sub: Subnet, newState: 'managed' | 'unmanaged' | 'pending'): void {
+    if (newState === 'pending') return;
+    if (newState === 'unmanaged') {
+      this.unmanagingSubnetId.set(sub.id);
+      this.unmanageForm = {
+        reason: sub.exclude_reason ?? 'dhcp',
+        comment: sub.exclude_comment ?? '',
+      };
+      return;
+    }
+    if (this.unmanagingSubnetId() === sub.id) {
+      this.unmanagingSubnetId.set(null);
+      if (sub.state === 'managed') return;
+    }
+    if (newState === sub.state) return;
+    this.changeSubnetState(sub.id, 'managed');
+  }
+
+  cancelUnmanage(): void {
+    this.unmanagingSubnetId.set(null);
+  }
+
+  confirmUnmanage(sub: Subnet): void {
+    this.changeSubnetState(
+      sub.id,
+      'unmanaged',
+      this.unmanageForm.reason,
+      this.unmanageForm.comment,
+    );
+  }
+
+  changeSubnetState(
+    id: number,
+    newState: 'managed' | 'unmanaged',
+    excludeReason: 'dhcp' | 'wireless' | 'other' = 'dhcp',
+    excludeComment = '',
+  ): void {
+    if (this.updatingSubnetId() !== null) return;
+    this.updatingSubnetId.set(id);
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    const body: components['schemas']['SubnetStateChangeRequest'] =
+      newState === 'unmanaged'
+        ? {
+            state: 'unmanaged',
+            exclude_reason: excludeReason,
+            exclude_comment: excludeComment.trim(),
+          }
+        : { state: 'managed' };
+
+    const commit = (previewToken: string) => {
+      this.http
+        .put(`/api/v1/subnets/${id}/state`, { ...body, preview_token: previewToken }, { headers })
+        .pipe(takeUntil(this.destroy$))
+        .subscribe({
+          next: () => {
+            this.updatingSubnetId.set(null);
+            if (this.unmanagingSubnetId() === id) {
+              this.unmanagingSubnetId.set(null);
+            }
+            this.toast.show(this.text.toast.subnetStateUpdated, 'success');
+            this.loadSubnets();
+          },
+          error: (err) => {
+            this.updatingSubnetId.set(null);
+            this.toast.show(this.text.toast.subnetStateUpdateFailed, 'danger', err?.error?.message);
+          },
+        });
+    };
+
     this.http
-      .put(
-        `/api/v1/subnets/${id}/state`,
-        { state: newState, exclude_reason: newState === 'unmanaged' ? 'dhcp' : undefined },
-        { headers: { 'X-Requested-With': 'XMLHttpRequest' } },
+      .post<DeletePreviewResponse>(
+        `/api/v1/subnets/${id}/state/preview`,
+        { state: newState },
+        { headers },
       )
+      .pipe(takeUntil(this.destroy$))
       .subscribe({
-        next: () => {
-          this.toast.show(this.text.toast.subnetStateUpdated, 'success');
-          this.loadSubnets();
+        next: (preview) => {
+          if (!preview.requires_confirm) {
+            commit(preview.preview_token);
+            return;
+          }
+          const isUnmanage = newState === 'unmanaged';
+          const title = isUnmanage
+            ? this.text.step5.unmanageDialog.title
+            : this.text.step5.stateChangeDialog.title;
+          const confirmLabel = isUnmanage
+            ? this.text.step5.unmanageDialog.confirm
+            : this.text.step5.stateChangeDialog.confirm;
+          this.dialog
+            .open<boolean>(ConfirmDialogComponent, {
+              data: {
+                title,
+                confirmLabel,
+                danger: true,
+                message: this.text.step5.unmanageDialog.message(
+                  preview.total_ip_records,
+                  preview.owned_ip_records,
+                ),
+              },
+              role: 'alertdialog',
+              ariaLabel: title,
+              ariaLabelledBy: 'confirm-dialog-title',
+              ariaDescribedBy: 'confirm-dialog-message',
+            })
+            .closed.pipe(takeUntil(this.destroy$))
+            .subscribe((ok) => {
+              if (ok) {
+                commit(preview.preview_token);
+              } else {
+                this.updatingSubnetId.set(null);
+              }
+            });
         },
-        error: (err) =>
-          this.toast.show(this.text.toast.subnetStateUpdateFailed, 'danger', err?.error?.message),
+        error: (err) => {
+          this.updatingSubnetId.set(null);
+          this.toast.show(this.text.toast.subnetStateUpdateFailed, 'danger', err?.error?.message);
+        },
       });
   }
 
   finishWizard(): void {
-    if (this.savingStep()) return;
+    if (this.savingStep() || this.syncing() || this.updatingSubnetId() !== null) return;
     this.savingStep.set(true);
     this.http
       .put(

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Cipher 負責對資料庫中的機敏資料（如 SNMP 密碼、AD 繫結密碼、SMTP 密碼）進行 AES-256-GCM 加密。
@@ -37,6 +38,21 @@ func NewCipher(secretKey string) (*Cipher, error) {
 	}
 
 	return &Cipher{key: key}, nil
+}
+
+// ValidateProductionSecretKey 以既有格式解析正式環境金鑰，拒絕未設定或使用範例的金鑰。
+func ValidateProductionSecretKey(secretKey string) error {
+	c, err := NewCipher(secretKey)
+	if err != nil || strings.TrimSpace(secretKey) == "" {
+		return errors.New("WURZBURG_SECRET_KEY 不可為空且至少需 32 位元組")
+	}
+
+	// 比對實際 AES 金鑰，涵蓋 Hex 大小寫與前 32 位元組落入舊版範例的原值。
+	const readmePlaceholder = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	if hex.EncodeToString(c.key) == readmePlaceholder || string(c.key) == readmePlaceholder[:32] {
+		return errors.New("WURZBURG_SECRET_KEY 不可使用 README 的範例金鑰")
+	}
+	return nil
 }
 
 // Encrypt 使用 AES-GCM 將明文字串加密為 Hex 編碼之密文字串。

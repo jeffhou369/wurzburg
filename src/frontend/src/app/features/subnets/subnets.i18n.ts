@@ -21,7 +21,12 @@ export const SUBNETS_TEXT = {
   state: {
     pending: '待檢視',
     managed: '納管',
-    unmanaged: (reason: string | null | undefined) => `不納管 (${reason ?? ''})`,
+    unmanaged: (reason: string | null | undefined) => {
+      const label = reason
+        ? (SUBNETS_TEXT.detail.exclusionReasons[reason as 'dhcp' | 'wireless' | 'other'] ?? reason)
+        : '';
+      return label ? `不納管（${label}）` : '不納管';
+    },
   },
   card: {
     sourceMissing: '來源已消失',
@@ -46,10 +51,12 @@ export const SUBNETS_TEXT = {
     stateHeading: '網段納管狀態',
     setManaged: '設為納管',
     setUnmanaged: '設為不納管',
+    unmanageReasonAria: '不納管原因',
+    unmanageCommentPlaceholder: '不納管說明（選填）',
     reasons: {
-      dhcp: 'DHCP 網段',
-      wireless: '無線網段',
-      other: '其他原因',
+      dhcp: 'DHCP',
+      wireless: '無線',
+      other: '其他',
     },
     gatewayHeading: '閘道位址（不建立 IP 紀錄）',
     noGateways: '無交換器介面位址紀錄。',
@@ -89,7 +96,8 @@ export const SUBNETS_TEXT = {
     exclusionAdded: '排除範圍已新增',
     exclusionAddFailed: '新增排除失敗',
     exclusionInvalid: '排除範圍格式錯誤',
-    exclusionRemoved: '已移除排除範圍',
+    exclusionRemoved: '排除範圍已刪除',
+    exclusionRemoveFailed: '刪除排除範圍失敗',
     exclusionSaved: '已儲存排除範圍',
     cidrSaved: '已儲存網段',
     manualRemoved: '已刪除手動網段',

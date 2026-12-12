@@ -5,13 +5,24 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/jeffhou369/wurzburg/backend/internal/requestmeta"
 	"github.com/jeffhou369/wurzburg/backend/internal/settings"
 )
 
 type contextKey string
 
-const userContextKey contextKey = "wurzburg_user"
+const (
+	userContextKey    contextKey = "wurzburg_user"
+	sessionContextKey contextKey = "wurzburg_session_id"
+)
+
+// SessionIDFromContext 只回傳經 Cookie 驗證的伺服端工作階段識別碼，不含憑證。
+func SessionIDFromContext(ctx context.Context) int64 {
+	id, _ := ctx.Value(sessionContextKey).(int64)
+	return id
+}
 
 // WithUser 將通過驗證之使用者放入 Context。
 func WithUser(ctx context.Context, user *User) context.Context {
@@ -63,6 +74,15 @@ func AuthenticateMiddleware(sessions *SessionStore, cfgStore *settings.Store, al
 				}
 			}
 
+			// 這些端點自行清除或替換 Cookie，不延長既有工作階段。
+			if r.Method == http.MethodPost {
+				switch r.URL.Path {
+				case "/api/v1/auth/logout", "/api/v1/auth/login/local", "/api/v1/auth/login/org":
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
 			cookie, err := r.Cookie(CookieName)
 			if err != nil || cookie.Value == "" {
 				next.ServeHTTP(w, r)
@@ -74,13 +94,16 @@ func AuthenticateMiddleware(sessions *SessionStore, cfgStore *settings.Store, al
 				idleHours = cfgStore.GetInt(r.Context(), "session_idle_timeout_hours", 8)
 			}
 
-			user, err := sessions.ValidateSession(r.Context(), cookie.Value, idleHours)
+			session, err := sessions.validateSession(r.Context(), cookie.Value, idleHours)
 			if err != nil {
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+			if !session.renewUntil.IsZero() {
+				sessions.setCookieUntil(w, r, cookie.Value, session.renewUntil, idleHours)
+			}
+			ctx := context.WithValue(WithUser(r.Context(), &session.user), sessionContextKey, session.id)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
@@ -136,7 +159,7 @@ func CanEditRegistration(u *User, ownerUserID *int64) bool {
 	return ownerUserID != nil && *ownerUserID == u.ID
 }
 
-// CSRFMiddleware 對所有變更性 HTTP 方法（POST/PUT/PATCH/DELETE）驗證防偽標頭。
+// CSRFMiddleware 對所有變更性 HTTP 方法（POST/PUT/PATCH/DELETE）驗證防偽標頭與請求來源。
 func CSRFMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -145,7 +168,44 @@ func CSRFMiddleware(next http.Handler) http.Handler {
 				WriteError(w, http.StatusForbidden, "csrf_rejected", "缺少安全性請求標頭（X-Requested-With 或 X-CSRF-Token）")
 				return
 			}
+			if !csrfSourceAllowed(r) {
+				WriteError(w, http.StatusForbidden, "csrf_rejected", "請求來源不符合安全性要求")
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func csrfSourceAllowed(r *http.Request) bool {
+	if sites := r.Header.Values("Sec-Fetch-Site"); len(sites) != 0 {
+		if len(sites) != 1 {
+			return false
+		}
+		switch sites[0] {
+		case "same-origin", "same-site", "none":
+		default:
+			return false
+		}
+	}
+
+	origins := r.Header.Values("Origin")
+	if len(origins) == 0 {
+		// 未提供 Origin 的用戶端仍須通過既有防偽標頭及上述跨站檢查。
+		return true
+	}
+	if len(origins) != 1 {
+		return false
+	}
+
+	// 使用既有中介層判定的 HTTPS 狀態，不直接信任轉送標頭。
+	scheme, defaultPort := "http", ":80"
+	if requestmeta.IsHTTPS(r) {
+		scheme, defaultPort = "https", ":443"
+	}
+	originHost, ok := strings.CutPrefix(origins[0], scheme+"://")
+	if !ok || originHost == "" || strings.ContainsAny(originHost, "/?#@, \t") {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSuffix(originHost, defaultPort), strings.TrimSuffix(r.Host, defaultPort))
 }

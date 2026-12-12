@@ -7,14 +7,13 @@ import { ConflictsPage } from './features/conflicts/conflicts.page';
 import { NotificationsPage } from './features/notifications/notifications.page';
 import { AuditPage } from './features/audit/audit.page';
 import { SettingsPage } from './features/settings/settings.page';
-import { ShowcasePage } from './features/showcase/showcase.page';
 import { LoginPage } from './features/auth/login.page';
 import { ChangePasswordPage } from './features/auth/change-password.page';
-import { authGuard } from './core/auth.guard';
+import { adminGuard, authGuard, signedInGuard } from './core/auth.guard';
 
 export const routes: Routes = [
   { path: 'login', component: LoginPage },
-  { path: 'change-password', component: ChangePasswordPage },
+  { path: 'change-password', component: ChangePasswordPage, canActivate: [signedInGuard] },
   {
     path: '',
     component: ShellLayoutComponent,
@@ -24,12 +23,11 @@ export const routes: Routes = [
     children: [
       { path: '', component: WorkbenchPage },
       { path: 'subnets', component: SubnetsPage },
-      { path: 'switches', component: SwitchesPage },
+      { path: 'switches', component: SwitchesPage, canActivate: [adminGuard] },
       { path: 'conflicts', component: ConflictsPage },
-      { path: 'notifications', component: NotificationsPage },
-      { path: 'audit', component: AuditPage },
-      { path: 'settings', component: SettingsPage },
-      { path: 'showcase', component: ShowcasePage },
+      { path: 'notifications', component: NotificationsPage, canActivate: [adminGuard] },
+      { path: 'audit', component: AuditPage, canActivate: [adminGuard] },
+      { path: 'settings', component: SettingsPage, canActivate: [adminGuard] },
     ],
   },
   { path: '**', redirectTo: '' },

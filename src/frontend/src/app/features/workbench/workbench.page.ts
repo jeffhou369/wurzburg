@@ -75,6 +75,9 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
           } @else {
             <app-status-pill variant="conflict" [label]="text.sync.failed" />
           }
+          @if (st.round_incomplete) {
+            <app-status-pill variant="unregistered" [label]="text.sync.roundIncomplete" />
+          }
           @if (st.last_sync_at) {
             <span class="font-mono muted-text">{{ formatTime(st.last_sync_at) }}</span>
           }
@@ -86,7 +89,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       <app-unfinished-checklist (resumeWizard)="openSetupWizard()" />
     </section>
 
-    <!-- 儀表板 KPI 列 (Ticket 16) -->
+    <!-- 儀表板 KPI 列 -->
     @if (stats(); as st) {
       <section class="kpi-grid" [attr.aria-label]="text.aria.dashboard">
         <div class="card kpi-card">
@@ -122,14 +125,15 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       </section>
     }
 
-    <!-- 工具列與篩選條件 (Ticket 15 & 26) -->
+    <!-- 工具列與篩選條件 -->
     <section class="card toolbar-card">
       <div class="toolbar-top">
         <div class="search-box">
-          <svg lucideSearch [size]="16" class="search-icon"></svg>
+          <svg lucideSearch [size]="16" class="search-icon" aria-hidden="true"></svg>
           <input
             type="search"
             class="form-input search-input"
+            [attr.aria-label]="text.aria.search"
             [placeholder]="text.toolbar.searchPlaceholder"
             [(ngModel)]="filters.search"
             (keyup.enter)="applyFilters(1)"
@@ -166,6 +170,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         </select>
         <select
           class="form-select filter-select"
+          [attr.aria-label]="text.filters.allSubnets"
           [(ngModel)]="filters.subnet_id"
           (change)="applyFilters(1)"
         >
@@ -176,6 +181,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         </select>
         <select
           class="form-select filter-select"
+          [attr.aria-label]="text.filters.allPresence"
           [(ngModel)]="filters.presence"
           (change)="applyFilters(1)"
         >
@@ -185,6 +191,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         </select>
         <select
           class="form-select filter-select"
+          [attr.aria-label]="text.filters.allRegistration"
           [(ngModel)]="filters.registration"
           (change)="applyFilters(1)"
         >
@@ -216,7 +223,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       </div>
     </section>
 
-    <!-- 批次操作列 (Ticket 27) -->
+    <!-- 批次操作列 -->
     @if (selectedCount() > 0) {
       <div class="batch-bar">
         <div class="batch-info">
@@ -279,7 +286,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
         </ul>
       </section>
     }
-    <!-- IP 主列表 (Ticket 15) -->
+    <!-- IP 主列表 -->
     @if (items().length === 0 && !loading()) {
       <app-empty-state [title]="text.empty.title" [description]="text.empty.description" />
     } @else {
@@ -447,7 +454,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
       </div>
     }
 
-    <!-- 右側 IP 紀錄詳情與登記 Sheet (Ticket 13 & 18) -->
+    <!-- 右側 IP 紀錄詳情與登記 Sheet -->
     <app-ip-record-sheet
       [open]="selectedDetail() !== null"
       [ipAddress]="selectedDetail()?.ip_address ?? null"
@@ -471,6 +478,16 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
             </div>
             <div>
               <strong>{{ text.detail.state }}</strong>{{ d.state_label }}
+            </div>
+            <div>
+              <strong>{{ text.detail.firstSeen }}</strong><span class="font-mono">{{
+                formatTime(d.first_seen_at)
+              }}</span>
+            </div>
+            <div>
+              <strong>{{ text.detail.lastSeen }}</strong><span class="font-mono">{{
+                formatTime(d.last_seen_at)
+              }}</span>
             </div>
           </div>
 
@@ -618,6 +635,11 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
                   <div>
                     <strong>{{ s.switch_name }}</strong> ({{ s.vrf_name }} /
                     <span class="font-mono">{{ s.if_name }}</span>)
+                    @if (s.arp_type) {
+                      <span class="event-badge"
+                        >{{ text.observations.arpTypeLabel }}{{ formatArpType(s.arp_type) }}</span
+                      >
+                    }
                   </div>
                   <div class="font-mono muted-text">
                     {{ text.observations.sightingLine(s.mac_address, formatTime(s.last_seen_at)) }}
@@ -632,7 +654,7 @@ type BatchActionResult = components['schemas']['BatchActionResult'];
             @for (e of d.events; track e.id) {
               <li>
                 <span class="font-mono muted-text">{{ formatTime(e.occurred_at) }}</span>
-                <span class="event-badge">{{ e.event_type }}</span>
+                <span class="event-badge">{{ formatEventType(e.event_type) }}</span>
                 <span>{{ e.details }}</span>
               </li>
             }
@@ -1103,6 +1125,7 @@ export class WorkbenchPage implements OnInit {
     const returnUrl = sanitizeReturnUrl(rawReturnUrl);
     const ref = this.dialog.open(SetupWizardDialogComponent, { disableClose: true });
     ref.closed.subscribe(() => {
+      if (!this.auth.isAuthenticated()) return;
       this.loadStats();
       this.loadSubnets();
       if (returnUrl !== '/') {
@@ -1211,7 +1234,7 @@ export class WorkbenchPage implements OnInit {
         if (request !== this.detailRequest) return;
         this.selectedDetail.set(res);
         this.regForm = {
-          // 不憑空組出信箱：沿用既有登記信箱，其次是目前帳號的信箱，否則留白讓使用者填寫
+          // 優先沿用擁有者信箱，其次是登入帳號的信箱，否則留白。
           owner_mail: res.owner_mail || this.auth.currentUser()?.mail || '',
           device_type: res.device_type || '',
           hostname: res.hostname || '',
@@ -1297,6 +1320,8 @@ export class WorkbenchPage implements OnInit {
             this.toast.show(this.text.toast.actionFailed, 'danger', res.results[0]?.reason);
           }
         },
+        error: (err) =>
+          this.toast.show(this.text.toast.actionFailed, 'danger', err?.error?.message),
       });
   }
 
@@ -1467,10 +1492,17 @@ export class WorkbenchPage implements OnInit {
     }
   }
 
-  formatTime(iso: string): string {
+  formatTime(iso?: string | null): string {
     return this.campusTime.format(iso);
   }
-  formatDate(iso: string): string {
+  formatDate(iso?: string | null): string {
     return this.campusTime.format(iso, true);
+  }
+  formatArpType(arpType?: string | null): string {
+    if (!arpType) return '—';
+    return this.text.observations.arpTypes[arpType] ?? arpType;
+  }
+  formatEventType(eventType: string): string {
+    return this.text.observations.eventTypes[eventType] ?? eventType;
   }
 }

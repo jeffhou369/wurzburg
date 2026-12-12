@@ -27,3 +27,20 @@ export const authGuard: CanActivateFn = (_route, state) => {
     }),
   );
 };
+
+/** 改密碼頁只確認已登入，讓需要強制改密碼的帳號也能進入。 */
+export const signedInGuard: CanActivateFn = (_route, state) => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+
+  return auth
+    .ensureSession()
+    .pipe(map((user) => (user ? true : returnUrlTree(router, '/login', state.url))));
+};
+
+/** 外殼的登入守衛先驗證工作階段，再檢查是否為系統管理員。 */
+export const adminGuard: CanActivateFn = () => {
+  const auth = inject(AuthService);
+  const router = inject(Router);
+  return auth.isAdmin() || router.createUrlTree(['/']);
+};

@@ -175,10 +175,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 設定 Node.js 環境
+      - name: 設定 Node.js 環境（鎖定 Node 22 對齊 Dockerfile）
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: lts/*
+          node-version: "22"
           cache: npm
           cache-dependency-path: src/frontend/package*.json
 
@@ -247,8 +247,8 @@ jobs:
         working-directory: src/backend
         run: |
           set -euo pipefail
-          # -json 輸出供下一步整理失敗清單；失敗時下一步會印出失敗測試的完整輸出
-          go test -race -count=1 -json ./... > "${RUNNER_TEMP}/go-test.json"
+          # -json 輸出供下一步整理失敗清單；-timeout 25m 避免單一測試卡死至工作逾時
+          go test -race -count=1 -timeout 25m -json ./... > "${RUNNER_TEMP}/go-test.json"
 
       - name: 列出失敗的後端測試
         if: ${{ failure() }}
@@ -292,10 +292,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: 設定 Node.js 環境
+      - name: 設定 Node.js 環境（鎖定 Node 22 對齊 Dockerfile）
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: lts/*
+          node-version: "22"
           cache: npm
           cache-dependency-path: src/frontend/package*.json
 
@@ -353,12 +353,14 @@ jobs:
           go-version-file: src/backend/go.mod
           cache-dependency-path: src/backend/go.sum
 
-      - name: 設定 Node.js 環境
+      - name: 設定 Node.js 環境（鎖定 Node 22 並快取前端與瀏覽器鎖檔）
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: lts/*
+          node-version: "22"
           cache: npm
-          cache-dependency-path: src/frontend/package-lock.json
+          cache-dependency-path: |
+            src/frontend/package-lock.json
+            test/browser/package-lock.json
 
       - name: 建置前端並內嵌進後端
         shell: bash
@@ -406,6 +408,7 @@ jobs:
       - name: 確認工作流程與程式碼品質檢查結果
         shell: bash
         env:
+          DETECT_RESULT: ${{ needs.detect.result }}
           WORKFLOWS_RESULT: ${{ needs.workflows.result }}
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
@@ -421,7 +424,12 @@ jobs:
           echo "Frontend tests 結果：${FRONTEND_TEST_RESULT}"
           echo "Browser flows 結果：${BROWSER_RESULT}"
 
-          # workflows 必須成功
+          # detect 與 workflows 必須成功，避免子系統偵測失敗導致下游全部略過並誤判通過
+          if [ "${DETECT_RESULT}" != "success" ]; then
+            echo "::error::子系統偵測失敗 (${DETECT_RESULT})"
+            exit 1
+          fi
+
           if [ "${WORKFLOWS_RESULT}" != "success" ]; then
             echo "::error::工作流程語法檢查失敗"
             exit 1

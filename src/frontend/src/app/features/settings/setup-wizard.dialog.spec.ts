@@ -134,7 +134,20 @@ describe('SetupWizardDialogComponent', () => {
 
     // 步驟 5 設為納管並完成精靈
     comp.changeSubnetState(10, 'managed');
-    httpTesting.expectOne('/api/v1/subnets/10/state').flush({});
+    const previewReq = httpTesting.expectOne('/api/v1/subnets/10/state/preview');
+    expect(previewReq.request.method).toBe('POST');
+    expect(previewReq.request.body).toEqual({ state: 'managed' });
+    httpTesting.expectNone('/api/v1/subnets/10/state');
+    previewReq.flush({
+      preview_token: '',
+      total_ip_records: 0,
+      owned_ip_records: 0,
+      requires_confirm: false,
+    });
+    const stateReq = httpTesting.expectOne('/api/v1/subnets/10/state');
+    expect(stateReq.request.method).toBe('PUT');
+    expect(stateReq.request.body).toEqual({ state: 'managed', preview_token: '' });
+    stateReq.flush({});
     httpTesting.expectOne('/api/v1/subnets').flush({
       pending_count: 0,
       items: [{ id: 10, cidr: '10.10.0.0/24', state: 'managed', ip_count: 5, online_count: 3 }],

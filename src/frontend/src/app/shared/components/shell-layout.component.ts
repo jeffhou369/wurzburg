@@ -1,14 +1,16 @@
-import { CampusTime } from '../../core/campus-time.service';
+import { CampusStateService } from '../../core/campus-state.service';
 import {
   Component,
+  DestroyRef,
   ElementRef,
   HostListener,
+  OnDestroy,
   OnInit,
   computed,
   inject,
   signal,
 } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { CdkScrollable } from '@angular/cdk/scrolling';
@@ -600,9 +602,9 @@ function readSidebarPreference(): boolean {
     `,
   ],
 })
-export class ShellLayoutComponent implements OnInit {
-  private readonly campusTime = inject(CampusTime);
-  private readonly http = inject(HttpClient);
+export class ShellLayoutComponent implements OnInit, OnDestroy {
+  private readonly campusState = inject(CampusStateService);
+  private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly text = SHELL_TEXT;
   protected readonly themeService = inject(ThemeService);
@@ -615,7 +617,8 @@ export class ShellLayoutComponent implements OnInit {
     typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches,
   );
   protected readonly compactSidebar = computed(() => this.sidebarCollapsed() && !this.isMobile());
-  protected readonly campusName = signal<string>(SHELL_TEXT.appName);
+  protected readonly campusName = this.campusState.campusName;
+  private resizeFocusTimer?: ReturnType<typeof setTimeout>;
   protected readonly userLabel = computed(() => {
     const user = this.auth.currentUser();
     return user
@@ -658,7 +661,9 @@ export class ShellLayoutComponent implements OnInit {
     this.mobileSidebarOpen.set(false);
     this.isMobile.set(mobile);
     if (focusInSidebar || focusOnMobileToggle) {
-      setTimeout(() => {
+      if (this.resizeFocusTimer !== undefined) clearTimeout(this.resizeFocusTimer);
+      this.resizeFocusTimer = setTimeout(() => {
+        this.resizeFocusTimer = undefined;
         this.host.nativeElement
           .querySelector<HTMLButtonElement>(
             mobile ? '.mobile-menu-toggle' : '.desktop-sidebar-toggle',
@@ -674,15 +679,17 @@ export class ShellLayoutComponent implements OnInit {
   }
 
   ngOnInit(): void {
-    this.http.get<{ campus_name: string; timezone: string }>('/api/v1/settings/campus').subscribe({
-      next: (res) => {
-        if (res.timezone) this.campusTime.zone.set(res.timezone);
-        if (res.campus_name) {
-          this.campusName.set(res.campus_name);
-          document.title = this.text.documentTitle(res.campus_name);
-        }
-      },
-      error: () => {},
-    });
+    if (!this.auth.isAuthenticated()) return;
+    this.campusState
+      .read()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => {} });
+  }
+
+  ngOnDestroy(): void {
+    if (this.resizeFocusTimer !== undefined) {
+      clearTimeout(this.resizeFocusTimer);
+      this.resizeFocusTimer = undefined;
+    }
   }
 }

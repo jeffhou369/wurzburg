@@ -13,6 +13,15 @@ import (
 // EnsureFirstAdmin 在資料庫尚未有任何系統管理員時，使用環境變數提供的帳密建立第一位管理員，
 // 並強制其首次登入修改密碼。若資料庫已有系統管理員，此函式不會進行任何變更。
 func EnsureFirstAdmin(ctx context.Context, db *sql.DB, clk clock.Clock, username, initialPassword string) error {
+	return ensureFirstAdmin(ctx, db, clk, username, initialPassword, false)
+}
+
+// EnsureFirstAdminOnProductionStartup 在正式模式啟動、實際要建立第一位系統管理員時，驗證初始密碼長度。
+func EnsureFirstAdminOnProductionStartup(ctx context.Context, db *sql.DB, clk clock.Clock, username, initialPassword string) error {
+	return ensureFirstAdmin(ctx, db, clk, username, initialPassword, true)
+}
+
+func ensureFirstAdmin(ctx context.Context, db *sql.DB, clk clock.Clock, username, initialPassword string, enforcePasswordPolicy bool) error {
 	if db == nil {
 		return nil
 	}
@@ -29,6 +38,11 @@ func EnsureFirstAdmin(ctx context.Context, db *sql.DB, clk clock.Clock, username
 		return nil
 	}
 
+	if enforcePasswordPolicy && username != "" {
+		if err := ValidatePasswordPolicy(initialPassword, 12); err != nil {
+			return fmt.Errorf("WURZBURG_ADMIN_PASSWORD 不符合初始密碼規則: %w", err)
+		}
+	}
 	if username == "" || initialPassword == "" {
 		slog.Warn("資料庫尚無系統管理員且未提供初始管理員環境變數 (WURZBURG_ADMIN_USERNAME / WURZBURG_ADMIN_PASSWORD)")
 		return nil

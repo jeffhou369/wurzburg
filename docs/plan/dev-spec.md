@@ -2,7 +2,7 @@
 
 | 項目 | 內容 |
 | --- | --- |
-| 版本 | MVP 核定版（產品 v0.1.0；2026-12-01 由 Jeff 依人工測試核定） |
+| 版本 | 行為基準為已核定的 MVP v0.1.0（2026-12-01）；v0.2.0 正式環境硬化的允許變更與驗收條件見[硬化規格](prod-readiness.md)，不代表已發布或通過現場驗收 |
 | 日期 | 2026-11-12 |
 | 依據 | `docs/IP-Mgmt_PRD_ADR.docx` v0.2，以及 2026-11-12 的規格訪談（34 題） |
 | 名詞 | 一律使用 `CONTEXT.md` 定義的用語 |
@@ -224,7 +224,7 @@ Würzburg 是內部用的 IPv4 管理系統。它定時讀取交換器的 ARP ta
 - 預設安裝是 HTTP。倉庫另附選用的 Nginx 與憑證的 Compose 範例。
 - 不在 HTTPS 後面時，登入頁顯示明文傳輸警告。
 
-**Secret。** SNMP 憑證、AD 查詢帳號密碼、RADIUS secret、SMTP 密碼加密後存在資料庫，金鑰由環境變數或掛載檔提供；金鑰遺失就要重新輸入這些 secret。所有 secret 儲存後不回顯，不出現在日誌、稽核紀錄、錯誤頁、URL 與郵件本文。
+**Secret。** SNMP 憑證、AD 查詢帳號密碼、RADIUS secret、SMTP 密碼加密後存在資料庫，金鑰由 `WURZBURG_SECRET_KEY` 環境變數提供（不支援以 `*_FILE` 讀取）；金鑰遺失就要重新輸入這些 secret。所有 secret 儲存後不回顯，不出現在日誌、稽核紀錄、錯誤頁、URL 與郵件本文。
 
 ## 6. 通知
 
@@ -275,7 +275,7 @@ Würzburg 是內部用的 IPv4 管理系統。它定時讀取交換器的 ARP ta
 
 | 步驟 | 內容 | 測試 |
 | --- | --- | --- |
-| 1 園區資訊 | 顯示名稱、時區 | — |
+| 1 園區資訊 | 顯示名稱、時區與可由使用者連線的公開根網址（`public_base_url`） | — |
 | 2 驗證來源 | 選 AD 或 RADIUS，填連線資料 | 以一組帳密測試登入 |
 | 3 郵件 | SMTP、系統管理員收件清單 | 寄測試信 |
 | 4 第一台交換器 | 管理 IP、SNMP 版本與憑證、VRF 讀取設定 | 測試讀取 |
@@ -303,7 +303,9 @@ Würzburg 是內部用的 IPv4 管理系統。它定時讀取交換器的 ARP ta
 | --- | --- | --- |
 | 架構 | 後端 | Go（ADR 0010）。排程器與 Web 在同一個行程。 |
 | 架構 | 容器 | `app`：Go 執行檔，提供 API、排程器與前端靜態檔。`db`：MariaDB，只在內部網路，使用具名 volume。選用的 `nginx` 做 HTTPS。 |
-| 部署 | 發布映像 | Compose 預設拉取 `logicalis.azurecr.io/wurzburg/web:v0.1.0`。維運可用 `WURZBURG_IMAGE` 指定其他標籤或摘要。 |
+| 部署 | 發布映像 | 本分支 Compose 預設 `logicalis.azurecr.io/wurzburg/web:v0.2.0`。維運須先核對已發布的版本，可用 `WURZBURG_IMAGE` 指定其他標籤或摘要。 |
+| 部署 | 存活與就緒 | `/healthz` 不依賴資料庫；`/api/v1/health` 於資料庫已連線時回 200，無法連線或未設定時回 503。兩者皆禁止快取。 |
+| 部署 | 額外 CA | `WURZBURG_EXTRA_CA_FILE` 指向容器內唯讀的 PEM 憑證檔；未設定時使用系統信任庫。 |
 | 架構 | 前後端介面 | REST 加 JSON，以一份 OpenAPI 描述檔為契約。 |
 | 架構 | 倉庫配置 | 單一倉庫：`src/backend`、`src/frontend`、`infra/`（Compose 與 Nginx 範例）。 |
 | 資料 | 資料庫結構變更 | 有版本編號的 SQL 檔，`app` 啟動時自動套用。 |

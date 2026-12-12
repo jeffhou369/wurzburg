@@ -1,7 +1,7 @@
 # CodeQL 安全性掃描（進階設定 advanced setup）
 #
 # 用途：
-#   在「對 main 發出的 pull request」、「推送到 main」以及手動觸發時，
+#   在「對 main 發出的 pull request」、「推送到 main」、每週排程以及手動觸發時，
 #   以 CodeQL 的 security-extended 查詢組合掃描本儲存庫，結果上傳到
 #   GitHub Code scanning。
 #
@@ -37,6 +37,9 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # 每週一 UTC 02:00 定期執行靜態安全分析
+    - cron: "0 2 * * 1"
   workflow_dispatch:
 
 # 預設只給唯讀權限，需要寫入的權限只在個別工作上開放。

@@ -38,6 +38,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'campus'"
+        [attr.aria-selected]="activeTab() === 'campus'"
         (click)="activeTab.set('campus')"
       >
         {{ text.tabs.campus }}
@@ -47,6 +48,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'auth'"
+        [attr.aria-selected]="activeTab() === 'auth'"
         (click)="activeTab.set('auth')"
       >
         {{ text.tabs.auth }}
@@ -56,6 +58,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'mail'"
+        [attr.aria-selected]="activeTab() === 'mail'"
         (click)="activeTab.set('mail')"
       >
         {{ text.tabs.mail }}
@@ -65,6 +68,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'oui'"
+        [attr.aria-selected]="activeTab() === 'oui'"
         (click)="activeTab.set('oui')"
       >
         {{ text.tabs.oui }}
@@ -74,6 +78,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'retention'"
+        [attr.aria-selected]="activeTab() === 'retention'"
         (click)="activeTab.set('retention')"
       >
         {{ text.tabs.retention }}
@@ -83,6 +88,7 @@ export type SettingsTab = 'campus' | 'auth' | 'mail' | 'oui' | 'retention' | 'ad
         role="tab"
         class="tab-pill"
         [class.active]="activeTab() === 'admins'"
+        [attr.aria-selected]="activeTab() === 'admins'"
         (click)="activeTab.set('admins')"
       >
         {{ text.tabs.admins }}

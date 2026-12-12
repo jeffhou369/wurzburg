@@ -69,4 +69,5 @@ func TestReviewCIDRChangeKeepsRecordsCoveredByAnotherManagedSubnet(t *testing.T)
 	if !strings.Contains(w.Body.String(), `"subnet_cidr":"10.46.0.0/16"`) || !strings.Contains(w.Body.String(), "cidr-owner") {
 		t.Fatalf("位址應改歸屬涵蓋它的納管網段並保留登記：%s", w.Body.String())
 	}
+	t.Run("verifyCIDRRollback", verifyCIDRRollback)
 }

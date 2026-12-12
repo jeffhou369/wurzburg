@@ -10,7 +10,7 @@ import {
   UrlTree,
 } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { authGuard } from './auth.guard';
+import { adminGuard, authGuard, signedInGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { routes } from '../app.routes';
 import { ShellLayoutComponent } from '../shared/components/shell-layout.component';
@@ -113,7 +113,7 @@ describe('authGuard', () => {
 });
 
 describe('app.routes 登入保護設定', () => {
-  it('Shell 路由應掛載 authGuard，登入與改密碼頁不得掛載', () => {
+  it('Shell 應掛載 authGuard；登入頁無守衛，改密碼頁只掛載 signedInGuard', () => {
     const shell = routes.find((r) => r.component === ShellLayoutComponent);
     expect(shell).toBeDefined();
     expect(shell?.canActivate).toContain(authGuard);
@@ -122,7 +122,15 @@ describe('app.routes 登入保護設定', () => {
     const login = routes.find((r) => r.path === 'login');
     const change = routes.find((r) => r.path === 'change-password');
     expect(login?.canActivate).toBeUndefined();
-    expect(change?.canActivate).toBeUndefined();
+    expect(change?.canActivate).toEqual([signedInGuard]);
+  });
+
+  it('四個管理路由都應掛載 adminGuard', () => {
+    const shell = routes.find((r) => r.component === ShellLayoutComponent);
+    for (const path of ['switches', 'notifications', 'audit', 'settings']) {
+      const route = shell?.children?.find((r) => r.path === path);
+      expect(route?.canActivate).withContext(`/${path}`).toContain(adminGuard);
+    }
   });
 });
 

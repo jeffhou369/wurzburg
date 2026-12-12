@@ -22,7 +22,7 @@ export const SETUP_WIZARD_TEXT = {
     description: '設定系統識別名稱與顯示時區。名稱用於側欄與信件，時區用於全系統介面顯示。',
     campusName: '園區顯示名稱 *',
     timezone: '顯示時區 (IANA Timezone) *',
-    timezoneHelp: '例如 Asia/Taipei、UTC 或 America/New_York。內部存儲一律使用 UTC。',
+    timezoneHelp: '例如 Asia/Taipei、UTC 或 America/New_York。資料一律以 UTC 儲存。',
     publicBaseUrl: '系統公開網址',
     publicBaseUrlHelp:
       '通知信件內的連結使用這個網址，請填使用者實際開啟本系統的網址。留空代表尚未設定，系統將停止寄送通知信（含步驟 3 的測試信）。',
@@ -106,6 +106,27 @@ export const SETUP_WIZARD_TEXT = {
       pending: '待檢視 (pending)',
       managed: '納管 (managed)',
       unmanaged: '不納管 (unmanaged)',
+    },
+    stateSelectAria: (cidr: string) => `網段 ${cidr} 狀態`,
+    reasons: {
+      dhcp: 'DHCP',
+      wireless: '無線',
+      other: '其他',
+    },
+    unmanageReasonLabel: '不納管原因',
+    unmanageCommentLabel: '不納管說明（選填）',
+    unmanageCommentPlaceholder: '說明原因（選填）',
+    unmanageConfirmButton: '套用不納管',
+    unmanageCancelButton: '取消',
+    unmanageDialog: {
+      title: '確認將網段改為不納管',
+      message: (total: number, owned: number) =>
+        `此變更將直接刪除 ${total} 筆 IP 紀錄（其中 ${owned} 筆已有擁有者）且無法復原。確認執行？`,
+      confirm: '確認刪除並設為不納管',
+    },
+    stateChangeDialog: {
+      title: '確認變更網段狀態',
+      confirm: '確認變更',
     },
   },
   footer: {
