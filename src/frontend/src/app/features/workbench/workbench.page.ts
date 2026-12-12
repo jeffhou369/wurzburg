@@ -1103,6 +1103,7 @@ export class WorkbenchPage implements OnInit {
     const returnUrl = sanitizeReturnUrl(rawReturnUrl);
     const ref = this.dialog.open(SetupWizardDialogComponent, { disableClose: true });
     ref.closed.subscribe(() => {
+      if (!this.auth.isAuthenticated()) return;
       this.loadStats();
       this.loadSubnets();
       if (returnUrl !== '/') {
@@ -1211,7 +1212,7 @@ export class WorkbenchPage implements OnInit {
         if (request !== this.detailRequest) return;
         this.selectedDetail.set(res);
         this.regForm = {
-          // 不憑空組出信箱：沿用既有登記信箱，其次是目前帳號的信箱，否則留白讓使用者填寫
+          // 優先沿用擁有者信箱，其次是登入帳號的信箱，否則留白。
           owner_mail: res.owner_mail || this.auth.currentUser()?.mail || '',
           device_type: res.device_type || '',
           hostname: res.hostname || '',

@@ -15,7 +15,7 @@ export const AUTH_SETTINGS_TEXT = {
   },
   sources: {
     adDescription: '支援群組限制，登入自動帶入信箱與顯示名稱',
-    radiusDescription: '僅驗證帳密，使用者登記時自行填寫信箱',
+    radiusDescription: '僅驗證帳密，登記時須自行填寫擁有者信箱',
   },
   ad: {
     url: '伺服器網址（建議 ldaps://）',
@@ -42,7 +42,7 @@ export const AUTH_SETTINGS_TEXT = {
     success: '測試登入成功',
     failure: '測試登入失敗',
     error: '測試失敗',
-    errorHint: '連線異常',
+    errorHint: '連線失敗',
   },
   saved: '驗證來源設定已儲存',
   saveFailed: '儲存失敗',

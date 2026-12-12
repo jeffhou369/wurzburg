@@ -47,7 +47,7 @@ export const SUBNETS_TEXT = {
     setManaged: '設為納管',
     setUnmanaged: '設為不納管',
     reasons: {
-      dhcp: 'DHCP 網段',
+      dhcp: 'DHCP',
       wireless: '無線網段',
       other: '其他原因',
     },
@@ -89,7 +89,7 @@ export const SUBNETS_TEXT = {
     exclusionAdded: '排除範圍已新增',
     exclusionAddFailed: '新增排除失敗',
     exclusionInvalid: '排除範圍格式錯誤',
-    exclusionRemoved: '已移除排除範圍',
+    exclusionRemoved: '排除範圍已刪除',
     exclusionSaved: '已儲存排除範圍',
     cidrSaved: '已儲存網段',
     manualRemoved: '已刪除手動網段',

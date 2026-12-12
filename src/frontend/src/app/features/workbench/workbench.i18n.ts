@@ -25,7 +25,7 @@ export const WORKBENCH_TEXT = {
     managedTotal: { label: '納管 IP 總數', sub: (count: number) => `監控 ${count} 台交換器` },
     online: { label: STATUS_TEXT.online, sub: '交換器 ARP 表中尚有紀錄' },
     offline: { label: STATUS_TEXT.offline, sub: '保留歷史紀錄未刪除' },
-    unregisteredOnline: { label: '未登記（在線）', sub: '待負責人完成登記' },
+    unregisteredOnline: { label: '未登記（在線）', sub: '有待完成登記' },
     expired: { label: STATUS_TEXT.expired, sub: '超過一年待重新確認' },
     conflicts: { label: 'MAC 衝突', sub: '需管理員裁決項目' },
   },
