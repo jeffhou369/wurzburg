@@ -16,8 +16,10 @@ func TestRateLimiterCleanupPreservesActiveWindow(t *testing.T) {
 		t.Fatal("起始嘗試應可用")
 	}
 	clk.Advance(30 * time.Second)
-	if !limiter.Allow("active") || !limiter.Allow("active") {
-		t.Fatal("活躍來源應用完視窗內限額")
+	for range 2 {
+		if !limiter.Allow("active") {
+			t.Fatal("活躍來源應用完視窗內限額")
+		}
 	}
 	clk.Advance(30 * time.Second)
 

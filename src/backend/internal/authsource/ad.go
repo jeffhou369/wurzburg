@@ -108,7 +108,7 @@ func (c *ADClient) Authenticate(ctx context.Context, username, password string) 
 		return nil, authUnavailable("無法設定 AD 連線逾時")
 	}
 
-	var transport net.Conn = raw
+	var transport = raw
 	if u.Scheme == "ldaps" {
 		secure := tls.Client(raw, tlsConfig)
 		if err := secure.HandshakeContext(ctx); err != nil {
