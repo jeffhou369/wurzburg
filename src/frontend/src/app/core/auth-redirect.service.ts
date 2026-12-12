@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
-import { CurrentUser } from './auth.service';
+import { AuthService, CurrentUser } from './auth.service';
 import { returnUrlTree, sanitizeReturnUrl } from './safe-return-url';
 import type { components } from './api.types';
 
@@ -19,6 +19,7 @@ type WizardStatus = components['schemas']['WizardStatus'];
 export class AuthRedirectService {
   private readonly http = inject(HttpClient);
   private readonly router = inject(Router);
+  private readonly auth = inject(AuthService);
 
   navigateAfterAuth(user: CurrentUser, rawReturnUrl: unknown): void {
     const destination = sanitizeReturnUrl(rawReturnUrl);
@@ -36,7 +37,10 @@ export class AuthRedirectService {
             : this.withReturnUrl('/', destination, { wizard: 'true' });
           void this.router.navigateByUrl(target);
         },
-        error: () => void this.router.navigateByUrl(destination),
+        error: () => {
+          // 401 已交由全域攔截器處理，不再導向受保護頁面。
+          if (this.auth.isAuthenticated()) void this.router.navigateByUrl(destination);
+        },
       });
       return;
     }
