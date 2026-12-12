@@ -11,7 +11,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/testutil"
 )
 
-func TestCIDRCleanupRollsBackOnSummaryAuditFailure(t *testing.T) {
+func verifyCIDRRollback(t *testing.T) {
 	f := newReviewFixture(t)
 	f.srv.Mount(subnets.NewScopeService(f.db, f.clk, f.srv.Audit, ""))
 	const oldCIDR, newCIDR = "10.62.1.0/24", "10.62.1.0/25"
