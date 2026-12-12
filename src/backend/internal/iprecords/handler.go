@@ -669,6 +669,35 @@ func writeBatchResult(w http.ResponseWriter, results []batchItemResult) {
 	})
 }
 
+type registrationTarget struct {
+	id       int64
+	username string
+	mail     string
+}
+
+// resolveRegistrationTarget 優先選目前驗證來源的啟用帳號；沒有符合來源的帳號時，只接受唯一的啟用帳號。
+func (h *Handler) resolveRegistrationTarget(ctx context.Context, username string) (registrationTarget, error) {
+	activeSource := "none"
+	if h.settings != nil {
+		source, err := h.settings.Get(ctx, "active_auth_source")
+		if err != nil {
+			return registrationTarget{}, err
+		}
+		activeSource = source
+	}
+
+	var target registrationTarget
+	err := h.db.QueryRowContext(ctx, `
+		SELECT u.id, u.username, u.mail
+		FROM users u
+		WHERE u.username = ? AND u.enabled = TRUE
+		  AND (u.auth_source = ? OR NOT EXISTS (
+		      SELECT 1 FROM users other
+		      WHERE other.username = u.username AND other.enabled = TRUE AND other.id <> u.id
+		  ))`, username, activeSource).Scan(&target.id, &target.username, &target.mail)
+	return target, err
+}
+
 func (h *Handler) handleBatchRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		targetSelector
@@ -697,11 +726,12 @@ func (h *Handler) handleBatchRegister(w http.ResponseWriter, r *http.Request) {
 			auth.WriteError(w, http.StatusForbidden, "forbidden", "只有系統管理員可代他人指定擁有者")
 			return
 		}
-		err := h.db.QueryRowContext(ctx, `SELECT id, username FROM users WHERE username = ? AND enabled = TRUE`, req.OwnerUsername).Scan(&targetOwnerID, &targetOwnerUsername)
+		target, err := h.resolveRegistrationTarget(ctx, req.OwnerUsername)
 		if err != nil {
 			auth.WriteError(w, http.StatusUnprocessableEntity, "target_user_not_found", "指定的擁有者帳號不存在")
 			return
 		}
+		targetOwnerID, targetOwnerUsername = target.id, target.username
 	}
 
 	ids, err := h.resolveTargetIDs(ctx, req.targetSelector, u.ID)
@@ -889,9 +919,7 @@ func (h *Handler) handleBatchReassign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var targetID int64
-	var targetMail string
-	err := h.db.QueryRowContext(ctx, `SELECT id, mail FROM users WHERE username = ? AND enabled = TRUE`, req.TargetUsername).Scan(&targetID, &targetMail)
+	target, err := h.resolveRegistrationTarget(ctx, req.TargetUsername)
 	if err != nil {
 		auth.WriteError(w, http.StatusUnprocessableEntity, "target_user_not_found", "指定的目標擁有者帳號不存在或已停用")
 		return
@@ -920,7 +948,7 @@ func (h *Handler) handleBatchReassign(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		if err := h.reassignOne(ctx, id, targetID, targetMail, req.TargetUsername, u, r.RemoteAddr, now, isBatch); err != nil {
+		if err := h.reassignOne(ctx, id, target.id, target.mail, req.TargetUsername, u, r.RemoteAddr, now, isBatch); err != nil {
 			results = append(results, batchItemResult{IPRecordID: id, IPAddress: ipAddr, Success: false, Reason: "改派未完成，資料已保留，請稍後重試"})
 			continue
 		}
