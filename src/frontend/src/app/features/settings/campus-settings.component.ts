@@ -1,4 +1,5 @@
 import { CampusTime } from '../../core/campus-time.service';
+import { CampusStateService } from '../../core/campus-state.service';
 import { Component, OnInit, computed, inject, signal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -150,6 +151,7 @@ type CampusSettings = components['schemas']['CampusSettings'];
 })
 export class CampusSettingsComponent implements OnInit {
   private readonly campusTime = inject(CampusTime);
+  private readonly campusState = inject(CampusStateService);
   private readonly http = inject(HttpClient);
   private readonly toast = inject(ToastService);
 
@@ -175,6 +177,7 @@ export class CampusSettingsComponent implements OnInit {
     this.http.get<CampusSettings>('/api/v1/settings/campus').subscribe({
       next: (res) => {
         this.campusTime.zone.set(res.timezone);
+        this.campusState.setCampusName(res.campus_name);
         this.form = { campus_name: res.campus_name, timezone: res.timezone };
         this.publicBaseUrl.set(res.public_base_url ?? '');
         this.publicBaseUrlKnown = true;
@@ -205,14 +208,13 @@ export class CampusSettingsComponent implements OnInit {
       .subscribe({
         next: (res) => {
           this.campusTime.zone.set(res.timezone);
+          this.campusState.setCampusName(res.campus_name);
           this.form = { campus_name: res.campus_name, timezone: res.timezone };
           this.publicBaseUrl.set(res.public_base_url ?? '');
           this.publicBaseUrlKnown = true;
           this.submitted.set(false);
           this.saving.set(false);
           this.toast.show(this.text.saved, 'success');
-          // 更新 document title 與頁面顯示
-          document.title = this.text.documentTitle(res.campus_name);
         },
         error: (err) => {
           this.saving.set(false);

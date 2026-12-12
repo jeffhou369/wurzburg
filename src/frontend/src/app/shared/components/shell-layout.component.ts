@@ -1,8 +1,10 @@
 import { CampusTime } from '../../core/campus-time.service';
+import { CampusStateService } from '../../core/campus-state.service';
 import {
   Component,
   ElementRef,
   HostListener,
+  OnDestroy,
   OnInit,
   computed,
   inject,
@@ -600,8 +602,9 @@ function readSidebarPreference(): boolean {
     `,
   ],
 })
-export class ShellLayoutComponent implements OnInit {
+export class ShellLayoutComponent implements OnInit, OnDestroy {
   private readonly campusTime = inject(CampusTime);
+  private readonly campusState = inject(CampusStateService);
   private readonly http = inject(HttpClient);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly text = SHELL_TEXT;
@@ -615,7 +618,8 @@ export class ShellLayoutComponent implements OnInit {
     typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches,
   );
   protected readonly compactSidebar = computed(() => this.sidebarCollapsed() && !this.isMobile());
-  protected readonly campusName = signal<string>(SHELL_TEXT.appName);
+  protected readonly campusName = this.campusState.campusName;
+  private resizeFocusTimer?: ReturnType<typeof setTimeout>;
   protected readonly userLabel = computed(() => {
     const user = this.auth.currentUser();
     return user
@@ -658,7 +662,9 @@ export class ShellLayoutComponent implements OnInit {
     this.mobileSidebarOpen.set(false);
     this.isMobile.set(mobile);
     if (focusInSidebar || focusOnMobileToggle) {
-      setTimeout(() => {
+      if (this.resizeFocusTimer !== undefined) clearTimeout(this.resizeFocusTimer);
+      this.resizeFocusTimer = setTimeout(() => {
+        this.resizeFocusTimer = undefined;
         this.host.nativeElement
           .querySelector<HTMLButtonElement>(
             mobile ? '.mobile-menu-toggle' : '.desktop-sidebar-toggle',
@@ -678,11 +684,17 @@ export class ShellLayoutComponent implements OnInit {
       next: (res) => {
         if (res.timezone) this.campusTime.zone.set(res.timezone);
         if (res.campus_name) {
-          this.campusName.set(res.campus_name);
-          document.title = this.text.documentTitle(res.campus_name);
+          this.campusState.setCampusName(res.campus_name);
         }
       },
       error: () => {},
     });
+  }
+
+  ngOnDestroy(): void {
+    if (this.resizeFocusTimer !== undefined) {
+      clearTimeout(this.resizeFocusTimer);
+      this.resizeFocusTimer = undefined;
+    }
   }
 }

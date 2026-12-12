@@ -1,4 +1,5 @@
 import { CampusTime } from '../../core/campus-time.service';
+import { CampusStateService } from '../../core/campus-state.service';
 import { Component, OnDestroy, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -939,6 +940,7 @@ type SwitchFormData = Required<SwitchWizardPayload>;
 })
 export class SetupWizardDialogComponent implements OnInit, OnDestroy {
   private readonly campusTime = inject(CampusTime);
+  private readonly campusState = inject(CampusStateService);
   private readonly http = inject(HttpClient);
   private readonly dialog = inject(Dialog);
   private readonly dialogRef = inject(DialogRef);
@@ -1071,6 +1073,7 @@ export class SetupWizardDialogComponent implements OnInit, OnDestroy {
         .subscribe({
           next: () => {
             this.campusTime.zone.set(this.campusForm.timezone);
+            this.campusState.setCampusName(this.campusForm.campus_name);
             this.advanceStep(2);
           },
           error: (err) => {
