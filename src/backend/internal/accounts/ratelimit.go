@@ -61,3 +61,23 @@ func (r *RateLimiter) Allow(key string) bool {
 	r.attempts[key] = recent
 	return true
 }
+
+// Cleanup 移除整個視窗內已無計數的來源，與取用限額共用時鐘、截止點及鎖。
+func (r *RateLimiter) Cleanup() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	cutoff := r.clock.Now().Add(-r.window)
+	for key, times := range r.attempts {
+		active := false
+		for _, hit := range times {
+			if hit.After(cutoff) {
+				active = true
+				break
+			}
+		}
+		if !active {
+			delete(r.attempts, key)
+		}
+	}
+}

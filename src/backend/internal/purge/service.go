@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -110,6 +111,21 @@ func (s *Service) RunAutoPurge(ctx context.Context) (int, error) {
 	}
 
 	return len(targets), nil
+}
+
+const sessionCleanupBatchSize = 500
+
+// cleanupExpiredSessions 每次維護最多刪除一批已到閒置或絕對截止的工作階段。
+func (s *Service) cleanupExpiredSessions(ctx context.Context) error {
+	if s.db == nil {
+		return nil
+	}
+	cutoff := s.clock.Now().UTC().Truncate(time.Second)
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE idle_timeout_at <= ? OR expires_at <= ? ORDER BY id LIMIT ?`,
+		cutoff, cutoff, sessionCleanupBatchSize,
+	)
+	return err
 }
 
 func (s *Service) RegisterRoutes(api chi.Router) {

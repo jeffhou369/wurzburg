@@ -13,7 +13,16 @@ import (
 
 type contextKey string
 
-const userContextKey contextKey = "wurzburg_user"
+const (
+	userContextKey    contextKey = "wurzburg_user"
+	sessionContextKey contextKey = "wurzburg_session_id"
+)
+
+// SessionIDFromContext 只回傳經 Cookie 驗證的伺服端工作階段識別碼，不含憑證。
+func SessionIDFromContext(ctx context.Context) int64 {
+	id, _ := ctx.Value(sessionContextKey).(int64)
+	return id
+}
 
 // WithUser 將通過驗證之使用者放入 Context。
 func WithUser(ctx context.Context, user *User) context.Context {
@@ -65,6 +74,15 @@ func AuthenticateMiddleware(sessions *SessionStore, cfgStore *settings.Store, al
 				}
 			}
 
+			// 這些端點自行清除或替換 Cookie，不延長既有工作階段。
+			if r.Method == http.MethodPost {
+				switch r.URL.Path {
+				case "/api/v1/auth/logout", "/api/v1/auth/login/local", "/api/v1/auth/login/org":
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+
 			cookie, err := r.Cookie(CookieName)
 			if err != nil || cookie.Value == "" {
 				next.ServeHTTP(w, r)
@@ -76,13 +94,16 @@ func AuthenticateMiddleware(sessions *SessionStore, cfgStore *settings.Store, al
 				idleHours = cfgStore.GetInt(r.Context(), "session_idle_timeout_hours", 8)
 			}
 
-			user, err := sessions.ValidateSession(r.Context(), cookie.Value, idleHours)
+			session, err := sessions.validateSession(r.Context(), cookie.Value, idleHours)
 			if err != nil {
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			next.ServeHTTP(w, r.WithContext(WithUser(r.Context(), user)))
+			if !session.renewUntil.IsZero() {
+				sessions.setCookieUntil(w, r, cookie.Value, session.renewUntil, idleHours)
+			}
+			ctx := context.WithValue(WithUser(r.Context(), &session.user), sessionContextKey, session.id)
+			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
