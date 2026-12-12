@@ -186,6 +186,7 @@ type AuthConfigResponse = components['schemas']['AuthSourceSettings'];
             <input
               type="text"
               class="form-input"
+              [attr.aria-label]="text.test.usernamePlaceholder"
               [placeholder]="text.test.usernamePlaceholder"
               [(ngModel)]="testUser"
               name="testUser"
@@ -193,6 +194,7 @@ type AuthConfigResponse = components['schemas']['AuthSourceSettings'];
             <input
               type="password"
               class="form-input"
+              [attr.aria-label]="text.test.passwordPlaceholder"
               [placeholder]="text.test.passwordPlaceholder"
               [(ngModel)]="testPass"
               name="testPass"
