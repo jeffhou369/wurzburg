@@ -25,10 +25,12 @@ describe('AuthService', () => {
     expect(auth.isAuthenticated()).toBeFalse();
   });
 
-  it('未登入時 setRole 不應憑空建立使用者', () => {
-    auth.setRole('admin');
+  it('未登入時標記改密碼完成不應憑空建立使用者', () => {
+    auth.markPasswordChanged();
     expect(auth.currentUser()).toBeNull();
     expect(auth.isAdmin()).toBeFalse();
+    expect(auth.isAuthenticated()).toBeFalse();
+    httpTesting.expectNone('/api/v1/auth/me');
   });
 
   it('restoreSession 應呼叫 GET /api/v1/auth/me 並還原管理員身分', () => {
@@ -140,18 +142,25 @@ describe('AuthService', () => {
     expect(auth.currentUser()?.username).toBe('bob');
   });
 
-  it('setRole 在已登入時應只更新角色', () => {
-    auth.currentUser.set({
-      id: '1',
+  it('重新還原工作階段時，角色應以後端回傳為準且不可用 setRole 切換', () => {
+    const account = {
+      id: 1,
       username: 'alice',
-      displayName: 'Alice',
-      role: 'user',
-      authSource: 'ad',
-      requiresPasswordChange: false,
-    });
-    auth.setRole('admin');
+      display_name: 'Alice',
+      auth_source: 'ad',
+      requires_password_change: false,
+    };
+    auth.restoreSession().subscribe();
+    httpTesting.expectOne('/api/v1/auth/me').flush({ ...account, role: 'admin' });
     expect(auth.isAdmin()).toBeTrue();
+
+    auth.restoreSession().subscribe();
+    httpTesting.expectOne('/api/v1/auth/me').flush({ ...account, role: 'user' });
     expect(auth.currentUser()?.username).toBe('alice');
+    expect(auth.currentUser()?.role).toBe('user');
+    expect(auth.isAuthenticated()).toBeTrue();
+    expect(auth.isAdmin()).toBeFalse();
+    expect('setRole' in auth).toBeFalse();
   });
 
   function loginAsAdmin() {

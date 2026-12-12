@@ -202,6 +202,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OUIStatus'
+        '413':
+          description: 請求所宣告的本文長度超過 32 MiB（含 multipart 分隔線與欄位），匯入未開始。
+          content:
+            application/json:
+              schema:
+                $ref: './common.yaml#/components/schemas/ErrorResponse'
         '422':
           description: 未提供檔案或檔案內容無效（例如 IEEE 登錄類別未知、指派前綴與登錄類別長度不符）。錯誤不回顯資料列。
           content:

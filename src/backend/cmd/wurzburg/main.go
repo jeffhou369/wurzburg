@@ -17,6 +17,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/app"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
 	"github.com/jeffhou369/wurzburg/backend/internal/config"
+	"github.com/jeffhou369/wurzburg/backend/internal/crypto"
 	"github.com/jeffhou369/wurzburg/backend/internal/database"
 	"github.com/jeffhou369/wurzburg/backend/internal/scheduler"
 	"github.com/jeffhou369/wurzburg/backend/internal/server"
@@ -77,6 +78,11 @@ func run() error {
 	if cfg.AppEnv == "test" {
 		return errors.New(testModeStartupError)
 	}
+	if cfg.AppEnv == "production" {
+		if err := crypto.ValidateProductionSecretKey(cfg.SecretKey); err != nil {
+			return err
+		}
+	}
 
 	var logHandler slog.Handler
 	if cfg.AppEnv == "development" {
@@ -105,7 +111,11 @@ func run() error {
 	if err := database.RunMigrations(db, migrations.FS, "."); err != nil {
 		return fmt.Errorf("套用資料庫遷移失敗: %w", err)
 	}
-	if err := accounts.EnsureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
+	ensureFirstAdmin := accounts.EnsureFirstAdmin
+	if cfg.AppEnv == "production" {
+		ensureFirstAdmin = accounts.EnsureFirstAdminOnProductionStartup
+	}
+	if err := ensureFirstAdmin(ctx, db, clk, cfg.AdminUsername, cfg.AdminPassword); err != nil {
 		return fmt.Errorf("建立初始管理員失敗: %w", err)
 	}
 	if err := scheduler.RecoverInterruptedPolls(ctx, db); err != nil {

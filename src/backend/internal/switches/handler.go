@@ -16,6 +16,7 @@ import (
 	"github.com/jeffhou369/wurzburg/backend/internal/audit"
 	"github.com/jeffhou369/wurzburg/backend/internal/auth"
 	"github.com/jeffhou369/wurzburg/backend/internal/clock"
+	"github.com/jeffhou369/wurzburg/backend/internal/collector"
 	"github.com/jeffhou369/wurzburg/backend/internal/crypto"
 	"github.com/jeffhou369/wurzburg/backend/internal/interfaces"
 )
@@ -469,13 +470,17 @@ func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	input, err := h.buildVRFReadInput(r.Context(), swID, vrfID)
-	if err != nil {
-		auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器或 VRF 設定")
-		return
+	input, collectErr := h.buildVRFReadInput(r.Context(), swID, vrfID)
+	var out *interfaces.PollOutput
+	if collectErr == nil {
+		out, collectErr = h.collector.Collect(r.Context(), input)
+	} else {
+		var ce *interfaces.CollectError
+		if !errors.As(collectErr, &ce) {
+			auth.WriteError(w, http.StatusNotFound, "not_found", "找不到交換器或 VRF 設定")
+			return
+		}
 	}
-
-	out, collectErr := h.collector.Collect(r.Context(), input)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if collectErr != nil {
 		errClass := "unknown"
@@ -502,7 +507,7 @@ func (h *Handler) handleTestRead(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) buildVRFReadInput(ctx context.Context, swID, vrfID int64) (interfaces.VRFReadInput, error) {
 	var in interfaces.VRFReadInput
-	var commEnc, authPassEnc, privPassEnc string
+	var creds collector.EncryptedCredentials
 	err := h.db.QueryRowContext(
 		ctx,
 		`SELECT s.id, v.id, s.mgmt_ip, s.platform, s.snmp_version, s.snmp_port, s.timeout_ms,
@@ -515,23 +520,11 @@ func (h *Handler) buildVRFReadInput(ctx context.Context, swID, vrfID int64) (int
 		swID, vrfID,
 	).Scan(
 		&in.SwitchID, &in.VRFConfigID, &in.MgmtIP, &in.Platform, &in.SNMPVersion, &in.SNMPPort, &in.TimeoutMs,
-		&in.VRFName, &in.SNMPContext, &commEnc,
-		&in.V3Username, &in.V3AuthProto, &authPassEnc, &in.V3PrivProto, &privPassEnc,
+		&in.VRFName, &in.SNMPContext, &creds.Community,
+		&in.V3Username, &in.V3AuthProto, &creds.AuthPass, &in.V3PrivProto, &creds.PrivPass,
 	)
 	if err != nil {
 		return in, err
 	}
-
-	if h.cipher != nil {
-		if commEnc != "" {
-			in.SNMPCommunity, _ = h.cipher.Decrypt(commEnc)
-		}
-		if authPassEnc != "" {
-			in.V3AuthPass, _ = h.cipher.Decrypt(authPassEnc)
-		}
-		if privPassEnc != "" {
-			in.V3PrivPass, _ = h.cipher.Decrypt(privPassEnc)
-		}
-	}
-	return in, nil
+	return creds.Resolve(h.cipher, in)
 }

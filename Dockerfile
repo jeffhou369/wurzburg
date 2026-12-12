@@ -31,13 +31,15 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-w -s" -o /wurzburg ./
 # ==========================================
 # 階段 3: 最小執行映像檔（以非 root 身份執行）
 # ==========================================
-# 鎖定 alpine:3.21 多架構 manifest list 摘要（支援 linux/amd64、linux/arm64）
-FROM alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+# 鎖定受支援的 Alpine 3.23 多平台摘要（含 linux/amd64 與 linux/arm64）。
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
-# 建立專用之非特權系統使用者
-RUN addgroup -S -g 10001 wurzburg && \
-    adduser -S -u 10001 -G wurzburg -s /sbin/nologin wurzburg && \
-    apk --no-cache add ca-certificates tzdata
+# 釘選的基底可能早於安全修補；就緒探測使用的 BusyBox 與 TLS 函式庫至少須達下列版本。
+RUN apk --no-cache add --upgrade ca-certificates tzdata \
+      'busybox>=1.37.0-r31' 'busybox-binsh>=1.37.0-r31' 'ssl_client>=1.37.0-r31' \
+      'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0' && \
+    addgroup -S -g 10001 wurzburg && \
+    adduser -S -u 10001 -G wurzburg -s /sbin/nologin wurzburg
 
 WORKDIR /app
 COPY --from=backend-builder --chown=wurzburg:wurzburg /wurzburg /app/wurzburg
