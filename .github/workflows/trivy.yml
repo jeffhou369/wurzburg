@@ -60,7 +60,7 @@ jobs:
 
       - name: 上傳檔案系統 SARIF 至 GitHub Code Scanning
         if: ${{ !cancelled() && github.event.pull_request.head.repo.fork != true }}
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
@@ -110,7 +110,7 @@ jobs:
 
       - name: 上傳容器映像 SARIF 至 GitHub Code Scanning
         if: ${{ !cancelled() && github.event.pull_request.head.repo.fork != true }}
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: trivy-image-results.sarif
           category: trivy-image
