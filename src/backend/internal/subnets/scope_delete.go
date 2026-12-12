@@ -27,11 +27,11 @@ func deleteAffectedRecords(ctx context.Context, tx *sql.Tx, recs []affectedRecor
 			likeArgs = append(likeArgs, dedupkey.UnregisteredPattern(r.ip), dedupkey.ExpiryPattern(r.ip))
 			idArgs = append(idArgs, r.id)
 		}
-		if _, err := tx.ExecContext(ctx,
+		if _, err := execScopeRows(ctx, tx,
 			`DELETE FROM notification_states WHERE `+strings.Join(conds, " OR "), likeArgs...); err != nil {
 			return fmt.Errorf("刪除通知去重鍵失敗: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx,
+		if err := execExpectedScopeRows(ctx, tx, len(chunk),
 			`DELETE FROM ip_records WHERE id IN (`+sqlutil.Placeholders(len(idArgs))+`)`, idArgs...); err != nil {
 			return fmt.Errorf("刪除 IP 紀錄失敗: %w", err)
 		}
