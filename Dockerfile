@@ -2,7 +2,7 @@
 # 階段 1: 建置 Angular 前端
 # ==========================================
 # 鎖定 node:22-alpine 多架構 manifest list 摘要（支援 linux/amd64、linux/arm64）
-FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS frontend-builder
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS frontend-builder
 WORKDIR /build/frontend
 
 COPY src/frontend/package*.json ./
