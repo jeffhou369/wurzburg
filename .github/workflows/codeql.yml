@@ -148,7 +148,7 @@ jobs:
       # 關閉快取：CodeQL 不需要它，也避免 pull request 汙染共用快取。
       - name: 安裝 Go（僅 Go 分析需要）
         if: ${{ matrix.language == 'go' && hashFiles('src/backend/go.mod') != '' }}
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/backend/go.mod
           cache: false
