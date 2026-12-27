@@ -15,7 +15,7 @@ RUN npm run build
 # 階段 2: 建置 Go 後端（將前端靜態資源打包內嵌）
 # ==========================================
 # 鎖定 golang:1.26-alpine 多架構 manifest list 摘要（支援 linux/amd64、linux/arm64）
-FROM golang:1.26-alpine@sha256:7092ef53ed1c692a612acc4547cd4f7779deff8936f5e12bd0da12e61fc06b95 AS backend-builder
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS backend-builder
 WORKDIR /build/backend
 
 COPY src/backend/go.mod src/backend/go.sum ./
